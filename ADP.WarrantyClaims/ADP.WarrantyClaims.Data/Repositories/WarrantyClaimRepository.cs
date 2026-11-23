@@ -10,6 +10,7 @@ using ShiftSoftware.ADP.WarrantyClaims.Data.Entities;
 using ShiftSoftware.ADP.WarrantyClaims.Data.Printing;
 using ShiftSoftware.ADP.WarrantyClaims.Data.Services;
 using ShiftSoftware.ADP.WarrantyClaims.Shared;
+using ShiftSoftware.ADP.WarrantyClaims.Shared.Constants;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs.WarrantyClaim;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.Enums;
@@ -156,18 +157,24 @@ public class WarrantyClaimRepository :
             //this.db.WarrantyClaimCSVEntry.RemoveRange(entity.WarrantyClaimCSVEntries.ToList());
         }
 
+        // A DMS draft is made by the system on the dealer's behalf: it is saved as the dealer's draft, whoever runs it.
+        var asDistributor = isDistributor && !creatingDmsDraft;
+
         // First, because the line transformation and the totals the DTO computes need the currency and rate.
-        // A new claim has no branch yet; the base upsert stamps it from the same claim.
-        var companyBranchID = actionType == ActionTypes.Insert ? this.identityClaimProvider.GetCompanyBranchID() : entity.CompanyBranchID;
+        // A new claim usually has no branch yet (the base upsert stamps it from the user's claims); a DMS draft
+        // arrives with its branch already set.
+        var companyBranchID = actionType == ActionTypes.Insert
+            ? entity.CompanyBranchID ?? this.identityClaimProvider.GetCompanyBranchID()
+            : entity.CompanyBranchID;
 
-        await this.warrantyClaimService.ApplyCurrencyAsync(actionType, entity, dto, companyBranchID, canSetRate: isDistributor, this.GetCurrentCurrencyRateAsync);
+        await this.warrantyClaimService.ApplyCurrencyAsync(actionType, entity, dto, companyBranchID, canSetRate: asDistributor, this.GetCurrentCurrencyRateAsync);
 
-        this.warrantyClaimService.WarrantyLinesValidationAndTransformation(actionType, entity, dto, isDistributor);
+        this.warrantyClaimService.WarrantyLinesValidationAndTransformation(actionType, entity, dto, asDistributor, isDmsDraft: creatingDmsDraft);
 
         //Make sure all validations and transformations are done in the service and not here
         //The service is being tested.
 
-        await this.warrantyClaimService.ValidationAndAssignCalculatedFieldsAsync(actionType, entity, dto, isDistributor);
+        await this.warrantyClaimService.ValidationAndAssignCalculatedFieldsAsync(actionType, entity, dto, asDistributor);
 
         var oldDeliveryDate = actionType == ActionTypes.Insert ? null : entity.DeliveryDate;
         var newDeliveryDate = dto.DeliveryDate;
@@ -220,6 +227,136 @@ public class WarrantyClaimRepository :
         this.GenerateCSVEntries(entity);
 
         return upserted;
+    }
+
+    private bool creatingDmsDraft;
+
+    /// <summary>
+    /// Drafts a warranty claim from a closed DMS work order, as the system, on the dealer's behalf: the claim is
+    /// saved as the dealer's <see cref="ClaimStatus.Draft"/> under <see cref="DmsWarrantyClaimDraftRequest.CompanyID"/>
+    /// and <see cref="DmsWarrantyClaimDraftRequest.CompanyBranchID"/>, numbered like any new claim, with
+    /// <see cref="WarrantyClaim.Source"/> = <see cref="ClaimSource.Dms"/>.
+    /// <para>
+    /// Flat-rate hours, part descriptions and prices, the delivery date and the warranty rates are looked up here,
+    /// the way the claim form looks them up for a dealer (see <see cref="DmsWarrantyClaimDraftBuilder"/> for the
+    /// rules). The host must register <see cref="IFlatRateProvider"/>, <see cref="IPartLookupProvider"/> and
+    /// <see cref="IWarrantyRatesStore"/>.
+    /// </para>
+    /// <para>
+    /// Idempotent per <see cref="DmsWarrantyClaimDraftRequest.SourceRef"/>: when a claim for the work order already
+    /// exists (deleted ones included) nothing is created and null is returned. Deciding what to do with that claim
+    /// is the caller's.
+    /// </para>
+    /// Runs without a signed-in user, so data-level access and the global filters are bypassed for this one insert.
+    /// </summary>
+    public async Task<WarrantyClaim?> CreateDmsDraftAsync(DmsWarrantyClaimDraftRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.SourceRef) || request.SourceRef.Length > 200)
+            throw new ArgumentException("SourceRef is required and at most 200 characters.", nameof(request));
+
+        if (request.CompanyID <= 0 || request.CompanyBranchID <= 0)
+            throw new ArgumentException("A DMS draft needs its dealer company and branch.", nameof(request));
+
+        if (await this.FindBySourceRefAsync(request.SourceRef) is not null)
+            return null;
+
+        var flatRateProvider = PrintingServices.GetRequiredService<IFlatRateProvider>(this.db,
+            "Drafting a claim from the DMS requires an IFlatRateProvider registration.");
+        var partLookupProvider = PrintingServices.GetRequiredService<IPartLookupProvider>(this.db,
+            "Drafting a claim from the DMS requires an IPartLookupProvider registration.");
+        var ratesStore = PrintingServices.GetRequiredService<IWarrantyRatesStore>(this.db,
+            "Drafting a claim from the DMS requires an IWarrantyRatesStore registration.");
+
+        var rates = await ratesStore.GetCurrentAsync();
+
+        // The claim form refuses to save a claim without them, so a draft without them could never be completed.
+        if (rates is null || rates.PRR == 0 || rates.LaborExchangeRate == 0 || rates.SubletExchangeRate == 0 || rates.PartExchangeRate == 0)
+            throw new ShiftEntityException(new Message("Warranty rates not configured", "The P.R.R. and exchange rates are not set up."),
+                additionalData: new Dictionary<string, object> { ["ErrorCode"] = "WarrantyRatesNotConfigured" });
+
+        var vin = request.VIN.Trim().ToUpperInvariant();
+
+        var flatRates = vin.Length == 17
+            ? (await flatRateProvider.GetFlatRatesAsync(vin[3..8], vin[..3], Franchises.FlatRateBrandHashId(request.Franchise))).FlatRates
+            : [];
+
+        // Parts are priced in the currency the claim will get, as the form prices them.
+        var currency = await this.warrantyClaimService.ResolveCurrencyAsync(
+            stored: null, request.CompanyBranchID, request.Franchise, requestedRate: null, canSetRate: false, this.GetCurrentCurrencyRateAsync);
+
+        var partPrices = new Dictionary<string, WarrantyClaimPartPriceDTO?>();
+
+        foreach (var partNumber in request.Parts.Select(x => x.PartNumber?.Trim()).Where(x => !string.IsNullOrEmpty(x)).Distinct())
+        {
+            try
+            {
+                partPrices[partNumber!] = await partLookupProvider.LookupForClaimAsync(partNumber!, new WarrantyClaimPartLookupContext
+                {
+                    CompanyBranchID = request.CompanyBranchID,
+                    Currency = currency.Currency,
+                    CurrencyRate = currency.CurrencyRate ?? 0,
+                });
+            }
+            catch
+            {
+                // Not in the lookup: the line keeps the DMS description and the dealer prices it, as on the form.
+                partPrices[partNumber!] = null;
+            }
+        }
+
+        var deliveryDate = await this.deliveryDateService.EvaluateAsync(vin, excludeClaimId: null);
+
+        var dto = DmsWarrantyClaimDraftBuilder.Build(
+            request, flatRates, partPrices, deliveryDate.VerifiedDate ?? deliveryDate.SuggestedDate, rates);
+
+        var entity = new WarrantyClaim
+        {
+            CompanyID = request.CompanyID,
+            CompanyBranchID = request.CompanyBranchID,
+            Source = ClaimSource.Dms,
+            SourceRef = request.SourceRef,
+            SourceHash = request.SourceHash,
+            DmsLaborText = dto.DmsLaborText,
+        };
+
+        creatingDmsDraft = true;
+
+        try
+        {
+            entity = await this.UpsertAsync(entity, dto, ActionTypes.Insert, userId: null, idempotencyKey: null,
+                disableDefaultDataLevelAccess: true, disableGlobalFilters: true);
+        }
+        finally
+        {
+            creatingDmsDraft = false;
+        }
+
+        this.Add(entity);
+
+        try
+        {
+            await this.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            this.db.ChangeTracker.Clear();
+
+            // Drafted at the same time by another run: the unique SourceRef index kept that one.
+            if (await this.FindBySourceRefAsync(request.SourceRef) is not null)
+                return null;
+
+            throw;
+        }
+
+        return entity;
+    }
+
+    /// <summary>The claim drafted from this DMS work order, if any (deleted ones included).</summary>
+    public async Task<WarrantyClaim?> FindBySourceRefAsync(string sourceRef)
+    {
+        var q = await this.GetIQueryable(disableDefaultDataLevelAccess: true, disableGlobalFilters: true);
+
+        return await q.FirstOrDefaultAsync(x => x.SourceRef == sourceRef);
     }
 
     private async Task<decimal?> GetCurrentCurrencyRateAsync(string currency) =>

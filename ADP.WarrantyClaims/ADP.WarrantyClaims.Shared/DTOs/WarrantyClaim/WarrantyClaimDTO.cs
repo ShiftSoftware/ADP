@@ -152,6 +152,19 @@ public class WarrantyClaimDTO : ShiftEntityViewAndUpsertDTO
     public ShiftEntitySelectDTO? ReferenceWarrantyClaim { get; set; }
 
     public List<ShiftFileDTO>? Attachments { get; set; }
+
+    // Drafted from the dealer's DMS: shown on the form, never written from it (the claim's write map
+    // ignores them; only WarrantyClaimRepository.CreateDmsDraftAsync sets them).
+
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public ClaimSource Source { get; set; }
+
+    [JsonConverter(typeof(JsonStringEnumConverter))]
+    public DmsSourceChange DmsChange { get; set; }
+
+    public DateTimeOffset? DmsChangedAt { get; set; }
+
+    public string? DmsLaborText { get; set; }
 }
 
 public class WarrantyClaimValidator : AbstractValidator<WarrantyClaimDTO>

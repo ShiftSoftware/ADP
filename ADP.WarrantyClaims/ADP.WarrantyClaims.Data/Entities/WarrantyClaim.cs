@@ -16,6 +16,10 @@ namespace ShiftSoftware.ADP.WarrantyClaims.Data.Entities;
 [Index(nameof(ClaimNumber))]
 [Index(nameof(VIN))]
 [Index(nameof(ProcessDate))]
+// One claim per DMS work order. SourceRef is null on every manual claim, and SQL Server's unique index
+// filters nulls out (EF adds "WHERE [SourceRef] IS NOT NULL"), so manual claims are unaffected.
+// A soft-deleted claim keeps its SourceRef on purpose: a draft the dealer deleted is not drafted again.
+[Index(nameof(SourceRef), IsUnique = true)]
 public class WarrantyClaim : ShiftEntity<WarrantyClaim>,
     IClaim,
     IHasDocumentCurrency,
@@ -193,6 +197,35 @@ public class WarrantyClaim : ShiftEntity<WarrantyClaim>,
 
     public string? Attachments { get; set; }
     public bool HasAttachment { get; set; }
+
+    // ── Drafted from the dealer's DMS ─────────────────────────────────────────────────────────────
+    // Set by the system only (WarrantyClaimRepository.CreateDmsDraftAsync); the claim's write map ignores
+    // them, so a save from the claim form can neither set nor clear them.
+
+    public ClaimSource Source { get; set; }
+
+    /// <summary>
+    /// The DMS work order the claim was drafted from, as the caller identifies it (e.g. company + VIN +
+    /// work order number). Unique: one claim per work order.
+    /// </summary>
+    [MaxLength(200)]
+    public string? SourceRef { get; set; }
+
+    /// <summary>A hash of the work order's lines when the draft was made, to tell later whether it changed.</summary>
+    [Column(TypeName = "varchar")]
+    [MaxLength(128)]
+    public string? SourceHash { get; set; }
+
+    /// <summary>What happened to the work order in the DMS after the draft was made, if anything.</summary>
+    public DmsSourceChange DmsChange { get; set; }
+
+    public DateTimeOffset? DmsChangedAt { get; set; }
+
+    /// <summary>
+    /// The work order's labor and parts as the DMS describes them, for the dealer's reference while
+    /// completing the claim. Never exported (it is usually Cyrillic).
+    /// </summary>
+    public string? DmsLaborText { get; set; }
 
     public string? LastReplicationStamp { get; set; }
     public DateTimeOffset? LastReplicationDate { get; set; }

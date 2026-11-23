@@ -156,8 +156,25 @@ public class WarrantyClaimService
     private static decimal AmountInUSD(WarrantyClaim claim, WarrantyClaimSubletLine sublet) =>
         DocumentCurrency.IsUSD(claim.Currency) ? sublet.Amount : sublet.AmountUSD;
 
-    public void WarrantyLinesValidationAndTransformation(ActionTypes actionType, WarrantyClaim entity, WarrantyClaimDTO dto, bool isDistributor)
+    /// <param name="isDmsDraft">
+    /// The system is drafting the claim from a DMS work order (<c>WarrantyClaimRepository.CreateDmsDraftAsync</c>).
+    /// Its lines carry only what the work order and the lookups know: a labor line needs its operation number, a
+    /// part line its part number and quantity, and no part has to be the OFP yet. The dealer completes the rest on
+    /// the form, where a save validates the claim in full again.
+    /// </param>
+    public void WarrantyLinesValidationAndTransformation(ActionTypes actionType, WarrantyClaim entity, WarrantyClaimDTO dto, bool isDistributor, bool isDmsDraft = false)
     {
+        if (isDmsDraft)
+        {
+            ValidateDmsDraftLines(dto);
+
+            // Left empty, the distributor figures are derived on the dealer's first save from the form, exactly as
+            // for a claim the dealer typed in (a stored DistributorHour is kept on every later save).
+            dto.WarrantyClaimLaborLines.ForEach(x => x.DistributorHour = null);
+            dto.WarrantyClaimPartLines.ForEach(x => x.DistributorPrice = null);
+            return;
+        }
+
         Dictionary<long, WarrantyClaimPartLine> existingPartLines = new();
         Dictionary<long, WarrantyClaimLaborLine> existingLaborLines = new();
         Dictionary<long, WarrantyClaimSubletLine> existingSubletLines = new();
@@ -315,6 +332,24 @@ public class WarrantyClaimService
         }
 
         if (dto.WarrantyClaimPartLines.Count > 0 && dto.WarrantyClaimPartLines.Count(x => x.OFP) != 1)
+            throw new ShiftEntityException(new Message("Error in Part Lines", "Exactly one Part line should be marked as OFP."), additionalData: new Dictionary<string, object> { ["ErrorCode"] = "MultiplePartMarkedAsOFP" });
+    }
+
+    private static void ValidateDmsDraftLines(WarrantyClaimDTO dto)
+    {
+        if (dto.WarrantyClaimSubletLines.Count > 0)
+            throw new ShiftEntityException(new Message("Error in Sublet Lines", "A DMS draft has no sublet lines."), additionalData: new Dictionary<string, object> { ["ErrorCode"] = "DmsDraftSubletLines" });
+
+        if (dto.WarrantyClaimLaborLines.Any(x => string.IsNullOrWhiteSpace(x.OperationNumber)))
+            throw new ShiftEntityException(new Message("Error in Labor Lines", "Every labor line of a DMS draft needs an operation number."), additionalData: new Dictionary<string, object> { ["ErrorCode"] = "MissingLaborFields" });
+
+        if (dto.WarrantyClaimLaborLines.Count > 0 && dto.WarrantyClaimLaborLines.Count(x => x.MainOperation) != 1)
+            throw new ShiftEntityException(new Message("Error in Labor Lines", "Exactly one Labor line should be marked as Main Operation."), additionalData: new Dictionary<string, object> { ["ErrorCode"] = "MultipleLaborMarkedAsMain" });
+
+        if (dto.WarrantyClaimPartLines.Any(x => string.IsNullOrWhiteSpace(x.PartNumber) || x.Qty is null or <= 0))
+            throw new ShiftEntityException(new Message("Error in Part Lines", "Every part line of a DMS draft needs a part number and a quantity."), additionalData: new Dictionary<string, object> { ["ErrorCode"] = "MissingPartFields" });
+
+        if (dto.WarrantyClaimPartLines.Count(x => x.OFP) > 1)
             throw new ShiftEntityException(new Message("Error in Part Lines", "Exactly one Part line should be marked as OFP."), additionalData: new Dictionary<string, object> { ["ErrorCode"] = "MultiplePartMarkedAsOFP" });
     }
 

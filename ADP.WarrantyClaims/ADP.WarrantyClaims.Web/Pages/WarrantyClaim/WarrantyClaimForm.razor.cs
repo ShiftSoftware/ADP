@@ -409,11 +409,7 @@ public partial class WarrantyClaimForm
         
         try
         {
-            var brand = (
-                this.TheItem.Franchise == Franchises.Toyota.Key ? "bArLe" :
-                this.TheItem.Franchise == Franchises.Lexus.Key ? "xAYGe" :
-                ""
-            );
+            var brand = Franchises.FlatRateBrandHashId(this.TheItem.Franchise);
 
             this.FlatRates = (await this.Http.GetFromJsonAsync<List<FlatRateDTO>>($"WarrantyClaim/flat-rate/{this.TheItem.VIN_VDS}/{this.TheItem.VIN_WMI}/{brand}"))!;
 

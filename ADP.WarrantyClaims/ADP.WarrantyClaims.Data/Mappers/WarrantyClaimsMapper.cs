@@ -76,11 +76,19 @@ public class WarrantyClaimsMapper : ShiftMapperBase
         // A null collection is LEFT ALONE rather than replaced with an empty one - the Condition - which is what the
         // explicit line writer this replaces did. (A request cannot reach that today: the DTO's computed totals, which
         // this map also writes, read all three collections first.)
+        //
+        // The DMS members (Source, DmsChange, DmsChangedAt, DmsLaborText) are shown on the form but belong to the
+        // system: CreateDmsDraftAsync sets them on the entity. The write map ignores them so a form save can neither
+        // forge nor clear them.
         CreateMap<WarrantyClaim, WarrantyClaimDTO>()
             .ReverseMap()
             .ForMember(e => e.WarrantyClaimLaborLines, opt => opt.Condition((dto, _, _) => dto.WarrantyClaimLaborLines != null))
             .ForMember(e => e.WarrantyClaimSubletLines, opt => opt.Condition((dto, _, _) => dto.WarrantyClaimSubletLines != null))
-            .ForMember(e => e.WarrantyClaimPartLines, opt => opt.Condition((dto, _, _) => dto.WarrantyClaimPartLines != null));
+            .ForMember(e => e.WarrantyClaimPartLines, opt => opt.Condition((dto, _, _) => dto.WarrantyClaimPartLines != null))
+            .ForMember(e => e.Source, opt => opt.Ignore())
+            .ForMember(e => e.DmsChange, opt => opt.Ignore())
+            .ForMember(e => e.DmsChangedAt, opt => opt.Ignore())
+            .ForMember(e => e.DmsLaborText, opt => opt.Ignore());
 
         // `Loading` has NO entity source - WarrantyClaimPartLine has no such column - because it is a pure client-side
         // spinner flag: the Blazor claim form sets it around a lookup and reads it to show a progress indicator. It
