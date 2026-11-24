@@ -245,7 +245,8 @@ public class WarrantyClaimRepository :
     /// <para>
     /// Idempotent per <see cref="DmsWarrantyClaimDraftRequest.SourceRef"/>: when a claim for the work order already
     /// exists (deleted ones included) nothing is created and null is returned. Deciding what to do with that claim
-    /// is the caller's.
+    /// is the caller's. Null too when the dealer already claimed the repair by hand
+    /// (<see cref="DmsWorkOrderClaimMatch"/>).
     /// </para>
     /// Runs without a signed-in user, so data-level access and the global filters are bypassed for this one insert.
     /// </summary>
@@ -258,6 +259,13 @@ public class WarrantyClaimRepository :
             throw new ArgumentException("A DMS draft needs its dealer company and branch.", nameof(request));
 
         if (await this.FindBySourceRefAsync(request.SourceRef) is not null)
+            return null;
+
+        // The dealer already claimed this repair by hand: a draft would be a second claim for it.
+        var claims = await this.GetIQueryable(disableDefaultDataLevelAccess: true, disableGlobalFilters: true);
+
+        if (await DmsWorkOrderClaimMatch.FindManualClaimAsync(
+                claims, request.CompanyID, request.VIN, request.RepairOrderNo, request.RepairDate, request.RepairCompletionDate) is not null)
             return null;
 
         var flatRateProvider = PrintingServices.GetRequiredService<IFlatRateProvider>(this.db,

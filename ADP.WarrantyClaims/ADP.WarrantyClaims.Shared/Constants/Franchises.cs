@@ -13,4 +13,13 @@ public static class Franchises
         franchise == Toyota.Key ? "bArLe" :
         franchise == Lexus.Key ? "xAYGe" :
         "";
+
+    /// <summary>
+    /// The franchise of an Identity brand hash id (a vehicle's <c>BrandHashID</c>), or null for any other brand.
+    /// The reverse of <see cref="FlatRateBrandHashId"/>.
+    /// </summary>
+    public static string? FromBrandHashId(string? brandHashId) =>
+        brandHashId == "bArLe" ? Toyota.Key :
+        brandHashId == "xAYGe" ? Lexus.Key :
+        null;
 }
