@@ -15,6 +15,11 @@ namespace ShiftSoftware.ADP.WarrantyClaims.Data.Services;
 /// What the dealer still has to complete before saving the claim on the form: Condition, Cause and Remedy (in
 /// English, they are exported to the manufacturer), the pay codes, the part local flags and the OFP part.
 /// </para>
+/// <para>
+/// When the vehicle's brand is not known (no <see cref="DmsWarrantyClaimDraftRequest.Franchise"/>) the draft is still
+/// made: the franchise is left for the dealer, and since the flat-rate manual is per brand, every labor code of the
+/// work order is claimed without hours instead of only the ones the manual knows.
+/// </para>
 /// </summary>
 public static class DmsWarrantyClaimDraftBuilder
 {
@@ -37,7 +42,8 @@ public static class DmsWarrantyClaimDraftBuilder
         {
             WarrantyType = WarrantyTypes.VE.Key,
             OperationType = OperationTypes.General,
-            Franchise = string.IsNullOrWhiteSpace(request.Franchise) ? Franchises.Toyota.Key : request.Franchise,
+            // Empty when the brand is not known: the form requires it, so the dealer picks it before saving.
+            Franchise = KnowsBrand(request) ? request.Franchise!.Trim() : "",
             YearModel = request.YearModel,
 
             // A 17-character VIN is WMI (3) + VDS (5) + check digit (1) + VIS (8), the split the form expects
@@ -71,8 +77,9 @@ public static class DmsWarrantyClaimDraftBuilder
     }
 
     /// <summary>
-    /// One claim line per distinct labor code the flat-rate manual knows, with its hours for the model year.
-    /// The main operation is the line with the most hours; on a tie (or with no hours at all) the first one.
+    /// One claim line per distinct labor code the flat-rate manual knows, with its hours for the model year; without
+    /// the brand, one line per distinct labor code, without hours. The main operation is the line with the most
+    /// hours; on a tie (or with no hours at all) the first one.
     /// </summary>
     private static List<WarrantyClaimLaborLineDTO> BuildLaborLines(
         DmsWarrantyClaimDraftRequest request, IReadOnlyList<FlatRateDTO> flatRates, out HashSet<string> notInFlatRate)
@@ -83,6 +90,7 @@ public static class DmsWarrantyClaimDraftBuilder
             .ToDictionary(x => x.Key, x => x.First());
 
         var year = request.YearModel?.ToString();
+        var checkFlatRate = KnowsBrand(request);
 
         var lines = new List<WarrantyClaimLaborLineDTO>();
         notInFlatRate = new(StringComparer.Ordinal);
@@ -94,6 +102,12 @@ public static class DmsWarrantyClaimDraftBuilder
 
             if (code.Length == 0 || !seen.Add(code))
                 continue;
+
+            if (!checkFlatRate)
+            {
+                lines.Add(new WarrantyClaimLaborLineDTO { OperationNumber = code });
+                continue;
+            }
 
             if (!byCode.TryGetValue(code, out var flatRate))
             {
@@ -183,6 +197,10 @@ public static class DmsWarrantyClaimDraftBuilder
 
         return text.Length == 0 ? null : text.ToString().TrimEnd();
     }
+
+    /// <summary>Toyota or Lexus: the brands the flat-rate manual and the claim know.</summary>
+    private static bool KnowsBrand(DmsWarrantyClaimDraftRequest request) =>
+        Franchises.FlatRateBrandHashId(request.Franchise?.Trim()).Length > 0;
 
     private static string Normalize(string? code) => (code ?? "").Trim().ToUpperInvariant();
 

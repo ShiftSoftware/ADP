@@ -284,8 +284,11 @@ public class WarrantyClaimRepository :
 
         var vin = request.VIN.Trim().ToUpperInvariant();
 
-        var flatRates = vin.Length == 17
-            ? (await flatRateProvider.GetFlatRatesAsync(vin[3..8], vin[..3], Franchises.FlatRateBrandHashId(request.Franchise))).FlatRates
+        // The flat-rate manual is per brand: without the franchise there is nothing to look up (see the builder).
+        var brandHashId = Franchises.FlatRateBrandHashId(request.Franchise);
+
+        var flatRates = vin.Length == 17 && brandHashId.Length > 0
+            ? (await flatRateProvider.GetFlatRatesAsync(vin[3..8], vin[..3], brandHashId)).FlatRates
             : [];
 
         // Parts are priced in the currency the claim will get, as the form prices them.

@@ -38,8 +38,12 @@ public class DmsWarrantyClaimDraftRequest
     /// <summary>The vehicle's model year. Flat-rate hours are per model year, so without it the labor hours stay empty.</summary>
     public int? YearModel { get; set; }
 
-    /// <summary><see cref="Franchises.Toyota"/> or <see cref="Franchises.Lexus"/> key.</summary>
-    public string Franchise { get; set; } = Franchises.Toyota.Key;
+    /// <summary>
+    /// <see cref="Franchises.Toyota"/> or <see cref="Franchises.Lexus"/> key, or null when the vehicle's brand is not
+    /// known: the draft is still made, with the franchise left for the dealer and the labor not checked against the
+    /// flat-rate manual (it is per brand).
+    /// </summary>
+    public string? Franchise { get; set; }
 
     public List<DmsWarrantyClaimDraftLabor> Labor { get; set; } = new();
 

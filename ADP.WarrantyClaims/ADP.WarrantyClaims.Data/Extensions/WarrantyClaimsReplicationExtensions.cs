@@ -96,7 +96,8 @@ public static class WarrantyClaimsReplicationExtensions
         // rewritten into an enum lookup, which would be a behaviour change smuggled into
         // a migration. (The profile also carried a COMMENTED-OUT `Brand` mapping; it is
         // not live behaviour and is deliberately not resurrected here.)
-        BrandID = claim.Franchise == Franchises.Toyota.Key ? 2 : 3,
+        // A DMS draft can have no franchise until the dealer picks it: no brand rather than Lexus.
+        BrandID = claim.Franchise == Franchises.Toyota.Key ? 2 : claim.Franchise == Franchises.Lexus.Key ? 3 : null,
 
         // Nested collection with its own rename: OperationNumber -> LaborCode.
         LaborLines = claim.WarrantyClaimLaborLines.Select(y => new WarrantyClaimLaborLineModel

@@ -31,6 +31,7 @@ public class DmsWarrantyClaimDraftTests
         RepairCompletionDate = new DateTime(2026, 11, 3, 17, 30, 0),
         Odometer = 48_210,
         YearModel = 2024,
+        Franchise = "TYT",
         Labor =
         [
             new() { LaborCode = "1234A", Description = "Замена насоса" },
@@ -165,6 +166,34 @@ public class DmsWarrantyClaimDraftTests
 
         var notFound = Assert.Single(claim.WarrantyClaimPartLines, x => x.PartNumber == "08880-85970");
         Assert.Equal(("Масло", (decimal?)null, false), (notFound.PartDescription, notFound.Price, notFound.FoundInLookup));
+    }
+
+    [Fact]
+    public void Without_the_brand_the_franchise_is_left_for_the_dealer_and_every_labor_is_claimed_without_hours()
+    {
+        var request = AWorkOrder();
+        request.Franchise = null;
+
+        // No brand, so no flat rates were looked up.
+        var claim = Build(request, flatRates: []);
+
+        Assert.Equal("", claim.Franchise);
+        Assert.Equal(["1234A", "002119", "5678B"], claim.WarrantyClaimLaborLines.Select(x => x.OperationNumber));
+        Assert.All(claim.WarrantyClaimLaborLines, x => Assert.Null(x.Hour));
+        Assert.Equal("1234A", Assert.Single(claim.WarrantyClaimLaborLines, x => x.MainOperation).OperationNumber);
+        Assert.DoesNotContain("not in flat rate", claim.DmsLaborText);
+    }
+
+    [Theory]
+    [InlineData("LEX", "LEX")]
+    [InlineData("TYT", "TYT")]
+    [InlineData("OTHER", "")]
+    public void The_franchise_is_kept_only_when_it_is_Toyota_or_Lexus(string franchise, string expected)
+    {
+        var request = AWorkOrder();
+        request.Franchise = franchise;
+
+        Assert.Equal(expected, Build(request).Franchise);
     }
 
     [Fact]
