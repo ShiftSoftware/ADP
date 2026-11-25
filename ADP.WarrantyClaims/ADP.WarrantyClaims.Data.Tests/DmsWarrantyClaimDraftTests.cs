@@ -86,31 +86,13 @@ public class DmsWarrantyClaimDraftTests
     }
 
     [Fact]
-    public void Condition_cause_and_remedy_are_prefilled_with_the_work_orders_labor_text()
+    public void Condition_cause_and_remedy_are_left_for_the_dealer_to_write_in_English()
     {
+        // The labor text is Russian and these three go to the manufacturer: the form takes no Cyrillic in them.
         var claim = Build();
 
-        const string text = "Замена насоса; Смена моторного масла; Диагностика";
-
-        Assert.Equal((text, text, text), (claim.Condition, claim.Cause, claim.Remedy));
-    }
-
-    [Fact]
-    public void A_labor_text_repeated_or_missing_is_left_out_of_condition_cause_and_remedy()
-    {
-        var request = AWorkOrder();
-        request.Labor =
-        [
-            new() { LaborCode = "1234A", Description = " Замена насоса " },
-            new() { LaborCode = "5678B", Description = "замена насоса" },
-            new() { LaborCode = "002119" },
-        ];
-
-        Assert.Equal("Замена насоса", Build(request).Condition);
-
-        request.Labor = [new() { LaborCode = "1234A" }];
-
-        Assert.Equal("", Build(request).Remedy);
+        Assert.Equal(("", "", ""), (claim.Condition, claim.Cause, claim.Remedy));
+        Assert.Contains("Замена насоса", claim.DmsLaborText);
     }
 
     [Fact]

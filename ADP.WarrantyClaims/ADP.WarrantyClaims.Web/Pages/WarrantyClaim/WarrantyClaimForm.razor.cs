@@ -3,6 +3,7 @@ using MudBlazor;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.Constants;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs.WarrantyClaim;
+using ShiftSoftware.ADP.WarrantyClaims.Shared.Enums;
 using ShiftSoftware.ADP.Lookup.Services.DTOsAndModels.Part;
 using ShiftSoftware.ADP.Lookup.Services.DTOsAndModels.Service;
 using ShiftSoftware.ShiftBlazor.Enums;
@@ -394,6 +395,72 @@ public partial class WarrantyClaimForm
         var ok = await ConfirmDeliveryDatePropagationAsync();
         if (!ok)
             e.ShouldPreventDefault = true;
+    }
+
+    /// <summary>A draft the system made from a closed DMS work order, not yet submitted.</summary>
+    private bool IsDmsDraft =>
+        TheItem?.Source == ClaimSource.Dms && TheItem.ClaimStatus == ShiftSoftware.ADP.Models.Enums.ClaimStatus.Draft;
+
+    /// <summary>
+    /// Franchise and Year Model pick the flat-rate hours, so they are locked once the claim has labor lines. A DMS
+    /// draft arrives with its labor lines and often without a franchise or year (or with the production year), so
+    /// there they stay editable and a change reloads the lines' hours (<see cref="FlatRateKeyChanged"/>).
+    /// </summary>
+    private bool IsFlatRateKeyLocked => TheItem?.WarrantyClaimLaborLines.Count > 0 && !IsDmsDraft;
+
+    private async Task FlatRateKeyChanged()
+    {
+        await this.FlatRateComponentChanged();
+
+        // No manual for the new franchise and year (or it couldn't be read): the lines keep their hours rather than
+        // all losing them.
+        if (!IsDmsDraft || Mode < FormModes.Edit || this.FlatRates.Count == 0)
+            return;
+
+        // The hours of the existing lines for the new franchise and year: a code the manual doesn't have for them
+        // is left without hours, as when a code is picked by hand.
+        foreach (var line in TheItem.WarrantyClaimLaborLines.Where(x => !string.IsNullOrWhiteSpace(x.OperationNumber)))
+            LaborChanged(line, line.OperationNumber!);
+
+        StateHasChanged();
+    }
+
+    private bool markingDmsChangeReviewed;
+
+    /// <summary>
+    /// Clears the "changed in DMS" mark. The claim's other fields stay as they are in the form (unsaved edits
+    /// included); it takes the new save stamp so a save afterwards isn't refused as a conflict.
+    /// </summary>
+    private async Task MarkDmsChangeReviewedAsync()
+    {
+        markingDmsChangeReviewed = true;
+
+        try
+        {
+            var response = await this.Http.PostAsync($"WarrantyClaim/dms-change-reviewed/{Uri.EscapeDataString(TheItem.ID!)}", null);
+
+            response.EnsureSuccessStatusCode();
+
+            if (response.StatusCode != System.Net.HttpStatusCode.NoContent &&
+                await response.Content.ReadFromJsonAsync<DateTimeOffset?>() is { } lastSaveDate)
+            {
+                TheItem.LastSaveDate = lastSaveDate;
+            }
+
+            TheItem.DmsChange = DmsSourceChange.None;
+            TheItem.DmsChangedAt = null;
+        }
+        catch
+        {
+            await DialogService.ShowMessageBoxAsync(
+                title: "Couldn't mark as reviewed",
+                markupMessage: new MarkupString("The mark couldn't be cleared. Please reload the claim and try again."),
+                yesText: "OK");
+        }
+        finally
+        {
+            markingDmsChangeReviewed = false;
+        }
     }
 
     private async Task FlatRateComponentChanged()

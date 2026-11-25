@@ -115,6 +115,33 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
         }
     }
 
+    /// <summary>
+    /// The dealer checked a DMS claim against its changed work order: clears the claim's «ЗН изменён в DMS» mark.
+    /// Returns the claim's new LastSaveDate (none when it had no mark), which the open form takes so that saving it
+    /// afterwards is not refused as a conflict.
+    /// </summary>
+    [HttpPost("dms-change-reviewed/{key}")]
+    public async Task<IActionResult> MarkDmsChangeReviewed(string key)
+    {
+        if (options.Value.EnableWarrantyClaimsActionTreeAuthorization &&
+            options.Value.WarrantyClaimAction is not null &&
+            !typeAuthService.CanWrite(options.Value.WarrantyClaimAction))
+        {
+            return Forbid();
+        }
+
+        // The same selection as the list's actions, so the user's data-level access applies.
+        var claims = await this.GetSelectedEntitiesAsync(new ShiftSoftware.ShiftEntity.Model.Dtos.SelectStateDTO<WarrantyClaimListDTO>
+        {
+            Items = [new WarrantyClaimListDTO { ID = key }],
+        });
+
+        if (claims.Count == 0)
+            return NotFound();
+
+        return Ok(await this.repository.MarkDmsChangeReviewedAsync(claims[0]));
+    }
+
     [HttpGet("print-invoice-token/{key}")]
     public ActionResult PrintInvoiceToken(string key)
     {

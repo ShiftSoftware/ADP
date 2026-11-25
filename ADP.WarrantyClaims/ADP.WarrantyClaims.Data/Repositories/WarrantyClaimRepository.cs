@@ -555,6 +555,24 @@ public class WarrantyClaimRepository :
     /// to every claim for that VIN (including verified ones), so a wrongly-locked Delivery Date can be fixed.
     /// Requires the selection to resolve to a single VIN. Returns the number of claims actually changed.
     /// </summary>
+    /// <summary>
+    /// Clears the «ЗН изменён в DMS — проверьте» mark (spec A4) of a DMS claim the dealer has checked against its
+    /// changed work order. The claim's data is not touched; a later change in the DMS marks it again.
+    /// </summary>
+    /// <returns>The claim's new save stamp, for a form that is still open on it; null when it had no mark.</returns>
+    public async Task<DateTimeOffset?> MarkDmsChangeReviewedAsync(WarrantyClaim claim)
+    {
+        if (claim.DmsChange == DmsSourceChange.None)
+            return null;
+
+        claim.DmsChange = DmsSourceChange.None;
+        claim.DmsChangedAt = null;
+
+        await this.SaveChangesAsync();
+
+        return claim.LastSaveDate;
+    }
+
     public async Task<int> OverrideDeliveryDateAsync(List<WarrantyClaim> selectedClaims, DateTime newDate)
     {
         if (!this.isDistributor)

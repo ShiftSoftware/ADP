@@ -77,6 +77,43 @@
             </MudItem>
         }
 
+        @if (IsDmsDraft && TheItem.DmsChange != DmsSourceChange.None)
+        {
+            <MudItem lg="12" md="12" sm="12" xs="12">
+                <MudAlert Severity="Severity.Warning">
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+                        <div>
+                            <b>@TheItem.DmsChange.Describe() — please check this claim.</b>
+                            Work order @TheItem.RepairOrderNo changed in the DMS
+                            @(TheItem.DmsChangedAt is { } changedAt ? $"on {changedAt.ToLocalTime():yyyy-MM-dd HH:mm}" : "")
+                            after this draft was made. The claim was not changed: compare it with the work order and correct it if needed.
+                        </div>
+                        <MudButton Variant="Variant.Outlined"
+                                   Color="Color.Warning"
+                                   Size="Size.Small"
+                                   StartIcon="@Icons.Material.Filled.Check"
+                                   Disabled="markingDmsChangeReviewed"
+                                   OnClick="MarkDmsChangeReviewedAsync">
+                            Mark as reviewed
+                        </MudButton>
+                    </div>
+                </MudAlert>
+            </MudItem>
+        }
+
+        @if (IsDmsDraft)
+        {
+            <MudItem lg="12" md="12" sm="12" xs="12">
+                <MudAlert Severity="Severity.Info" Dense>
+                    Drafted from DMS work order <b>@TheItem.RepairOrderNo</b>. Check every field, add what the DMS doesn't have (pay codes, and Condition, Cause and Remedy in English from the work order below), and submit.
+                    @if (!string.IsNullOrWhiteSpace(TheItem.DmsLaborText))
+                    {
+                        <div style="white-space: pre-wrap; margin-top: 6px; font-family: monospace; font-size: 0.85em;">@TheItem.DmsLaborText</div>
+                    }
+                </MudAlert>
+            </MudItem>
+        }
+
         <MudItem lg="3" md="4" sm="6" xs="12">
             <MudTextFieldExtended Label="Claim No."
                                   ReadOnly
@@ -264,9 +301,9 @@
                                                Label="Franchise"
                                                Value="TheItem.Franchise"
                                                For="@(() => TheItem.Franchise)"
-                                               ReadOnly="@(TheItem?.WarrantyClaimLaborLines.Count > 0)"
-                                               Disabled="@(TheItem?.WarrantyClaimLaborLines.Count > 0)"
-                                               ValueChanged="async (string newValue) => { TheItem.Franchise = newValue; await this.FlatRateComponentChanged(); }">
+                                               ReadOnly="@IsFlatRateKeyLocked"
+                                               Disabled="@IsFlatRateKeyLocked"
+                                               ValueChanged="async (string newValue) => { TheItem.Franchise = newValue; await this.FlatRateKeyChanged(); }">
                                 <MudSelectItem Value="@(Franchises.Toyota.Key)" T="string">@Franchises.Toyota.Value</MudSelectItem>
                                 <MudSelectItem Value="@(Franchises.Lexus.Key)" T="string">@Franchises.Lexus.Value</MudSelectItem>
                             </MudSelectExtended>
@@ -275,9 +312,9 @@
                         <MudItem lg="3" md="4" sm="6" xs="12">
                             <MudNumericFieldExtended Label="Year Model"
                                                      Value="TheItem.YearModel"
-                                                     ReadOnly="@(TheItem?.WarrantyClaimLaborLines.Count > 0)"
-                                                     Disabled="@(TheItem?.WarrantyClaimLaborLines.Count > 0)"
-                                                     ValueChanged="async (int? newValue) => { TheItem.YearModel = newValue; await this.FlatRateComponentChanged(); }"
+                                                     ReadOnly="@IsFlatRateKeyLocked"
+                                                     Disabled="@IsFlatRateKeyLocked"
+                                                     ValueChanged="async (int? newValue) => { TheItem.YearModel = newValue; await this.FlatRateKeyChanged(); }"
                                                      For="() => TheItem.YearModel" />
                         </MudItem>
 
