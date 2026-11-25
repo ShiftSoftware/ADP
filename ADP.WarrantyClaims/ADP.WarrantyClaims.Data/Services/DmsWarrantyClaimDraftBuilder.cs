@@ -12,8 +12,9 @@ namespace ShiftSoftware.ADP.WarrantyClaims.Data.Services;
 /// lookups can tell, and nothing they cannot. No I/O: the caller passes what the lookups returned, so the rules
 /// are testable on their own.
 /// <para>
-/// What the dealer still has to complete before saving the claim on the form: Condition, Cause and Remedy (in
-/// English, they are exported to the manufacturer), the pay codes, the part local flags and the OFP part.
+/// What the dealer still has to complete before saving the claim on the form: the pay codes, the part local flags and
+/// the OFP part, and Condition, Cause and Remedy rewritten in English (they are exported to the manufacturer) from the
+/// work order's labor text they are pre-filled with.
 /// </para>
 /// <para>
 /// When the vehicle's brand is not known (no <see cref="DmsWarrantyClaimDraftRequest.Franchise"/>) the draft is still
@@ -37,6 +38,7 @@ public static class DmsWarrantyClaimDraftBuilder
 
         var labor = BuildLaborLines(request, flatRates, out var notInFlatRate);
         var parts = BuildPartLines(request, partPrices);
+        var laborText = LaborText(request);
 
         return new WarrantyClaimDTO
         {
@@ -59,10 +61,10 @@ public static class DmsWarrantyClaimDraftBuilder
             Odometer = request.Odometer,
             DeliveryDate = deliveryDate,
 
-            // NOT NULL in the database; the dealer writes them on the form.
-            Condition = "",
-            Cause = "",
-            Remedy = "",
+            // Pre-filled with the work order's labor text (the DMS SERTEXT), which the dealer rewrites on the form.
+            Condition = laborText,
+            Cause = laborText,
+            Remedy = laborText,
 
             PRR1 = rates?.PRR ?? 0,
             LaborExchangeRate = rates?.LaborExchangeRate ?? 0,
@@ -105,7 +107,7 @@ public static class DmsWarrantyClaimDraftBuilder
 
             if (!checkFlatRate)
             {
-                lines.Add(new WarrantyClaimLaborLineDTO { OperationNumber = code });
+                lines.Add(new WarrantyClaimLaborLineDTO { OperationNumber = code, PayCode = NotChosen });
                 continue;
             }
 
@@ -124,6 +126,7 @@ public static class DmsWarrantyClaimDraftBuilder
             {
                 OperationNumber = flatRate.LaborCode,
                 Hour = hour,
+                PayCode = NotChosen,
             });
         }
 
@@ -161,6 +164,8 @@ public static class DmsWarrantyClaimDraftBuilder
                         PartDescription = FirstNonEmpty(lookup?.PartDescription, group.Select(x => x.Description).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x))),
                         Price = lookup?.WarrantyPrice,
                         FoundInLookup = lookup is not null,
+                        PayCode = NotChosen,
+                        LocalF = NotChosen,
                     },
                 };
             })
@@ -168,6 +173,13 @@ public static class DmsWarrantyClaimDraftBuilder
             .Select(x => x.Line)
             .ToList();
     }
+
+    /// <summary>The descriptions of the work order's labor, each once, in work order order: "" when it has none.</summary>
+    private static string LaborText(DmsWarrantyClaimDraftRequest request) =>
+        string.Join("; ", request.Labor
+            .Select(x => x.Description?.Trim())
+            .Where(x => !string.IsNullOrEmpty(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase));
 
     /// <summary>The work order as the DMS describes it, for the dealer's reference on the form.</summary>
     private static string? BuildDmsText(DmsWarrantyClaimDraftRequest request, HashSet<string> notInFlatRate)
@@ -201,6 +213,12 @@ public static class DmsWarrantyClaimDraftBuilder
     /// <summary>Toyota or Lexus: the brands the flat-rate manual and the claim know.</summary>
     private static bool KnowsBrand(DmsWarrantyClaimDraftRequest request) =>
         Franchises.FlatRateBrandHashId(request.Franchise?.Trim()).Length > 0;
+
+    /// <summary>
+    /// A pay code or local flag the dealer still has to choose: empty rather than null, since the columns are NOT NULL.
+    /// The form requires them before it saves.
+    /// </summary>
+    private const string NotChosen = "";
 
     private static string Normalize(string? code) => (code ?? "").Trim().ToUpperInvariant();
 

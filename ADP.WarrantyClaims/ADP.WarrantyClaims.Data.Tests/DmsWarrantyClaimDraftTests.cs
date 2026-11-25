@@ -86,11 +86,31 @@ public class DmsWarrantyClaimDraftTests
     }
 
     [Fact]
-    public void Condition_cause_and_remedy_are_left_for_the_dealer()
+    public void Condition_cause_and_remedy_are_prefilled_with_the_work_orders_labor_text()
     {
         var claim = Build();
 
-        Assert.Equal(("", "", ""), (claim.Condition, claim.Cause, claim.Remedy));
+        const string text = "Замена насоса; Смена моторного масла; Диагностика";
+
+        Assert.Equal((text, text, text), (claim.Condition, claim.Cause, claim.Remedy));
+    }
+
+    [Fact]
+    public void A_labor_text_repeated_or_missing_is_left_out_of_condition_cause_and_remedy()
+    {
+        var request = AWorkOrder();
+        request.Labor =
+        [
+            new() { LaborCode = "1234A", Description = " Замена насоса " },
+            new() { LaborCode = "5678B", Description = "замена насоса" },
+            new() { LaborCode = "002119" },
+        ];
+
+        Assert.Equal("Замена насоса", Build(request).Condition);
+
+        request.Labor = [new() { LaborCode = "1234A" }];
+
+        Assert.Equal("", Build(request).Remedy);
     }
 
     [Fact]
@@ -100,7 +120,7 @@ public class DmsWarrantyClaimDraftTests
 
         Assert.Equal(["1234A", "5678B"], claim.WarrantyClaimLaborLines.Select(x => x.OperationNumber));
         Assert.Equal([1.2m, 0.4m], claim.WarrantyClaimLaborLines.Select(x => x.Hour));
-        Assert.All(claim.WarrantyClaimLaborLines, x => Assert.Null(x.PayCode));
+        Assert.All(claim.WarrantyClaimLaborLines, x => Assert.Equal("", x.PayCode));
     }
 
     [Fact]
@@ -151,8 +171,8 @@ public class DmsWarrantyClaimDraftTests
         Assert.All(claim.WarrantyClaimPartLines, x =>
         {
             Assert.False(x.OFP);
-            Assert.Null(x.PayCode);
-            Assert.Null(x.LocalF);
+            Assert.Equal("", x.PayCode);
+            Assert.Equal("", x.LocalF);
         });
     }
 
