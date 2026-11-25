@@ -298,4 +298,50 @@ public class DmsWarrantyClaimDraftTests
 
         Assert.Equal((ClaimSource.Dms, DmsSourceChange.Reopened, "Labor:\n- 1234A"), (dto.Source, dto.DmsChange, dto.DmsLaborText));
     }
+
+    /// <summary>The draft as the dealer completed it on the form: everything a save from the form asks for.</summary>
+    private static WarrantyClaimDTO ACompletedDraft()
+    {
+        var dto = Build();
+
+        dto.Condition = "Coolant leak";
+        dto.Cause = "Water pump seal";
+        dto.Remedy = "Replaced the water pump";
+
+        dto.WarrantyClaimLaborLines.ForEach(x => { x.PayCode = "1"; x.Hour ??= 1.0m; });
+        dto.WarrantyClaimPartLines.ForEach(x => { x.PayCode = "1"; x.LocalF = "0"; x.Price ??= 10; x.PartDescription ??= "Part"; });
+
+        if (dto.WarrantyClaimPartLines.Count > 0)
+            dto.WarrantyClaimPartLines[0].OFP = true;
+
+        return dto;
+    }
+
+    [Fact]
+    public void A_fresh_draft_cant_be_submitted_before_the_dealer_completes_it()
+    {
+        var problems = new WarrantyClaimService().DmsDraftProblems(new Entities.WarrantyClaim(), Build());
+
+        // No pay codes, and Condition, Cause and Remedy are still empty.
+        Assert.Contains("Required fields are missing in Labor Lines.", problems);
+        Assert.True(problems.Count > 1);
+    }
+
+    [Fact]
+    public void A_draft_the_dealer_completed_can_be_submitted()
+    {
+        Assert.Empty(new WarrantyClaimService().DmsDraftProblems(new Entities.WarrantyClaim(), ACompletedDraft()));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    public void A_completed_draft_still_needs_hours_on_every_labor_line(int? hours)
+    {
+        var dto = ACompletedDraft();
+        dto.WarrantyClaimLaborLines[0].Hour = hours;
+
+        Assert.True(WarrantyClaimService.MissesLaborHours(dto));
+        Assert.Contains(WarrantyClaimService.MissingLaborHoursMessage, new WarrantyClaimService().DmsDraftProblems(new Entities.WarrantyClaim(), dto));
+    }
 }

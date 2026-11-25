@@ -353,6 +353,41 @@ public class WarrantyClaimService
             throw new ShiftEntityException(new Message("Error in Part Lines", "Exactly one Part line should be marked as OFP."), additionalData: new Dictionary<string, object> { ["ErrorCode"] = "MultiplePartMarkedAsOFP" });
     }
 
+    /// <summary>
+    /// What a DMS draft still lacks before it can be submitted: empty when the dealer has completed it. The system
+    /// saves a draft with only what the work order and the lookups know (see <see cref="ValidateDmsDraftLines"/>), and
+    /// submitting from the claim list doesn't go through the form, so the same checks a save from the form makes are
+    /// made here: the form's validator, the line checks, and hours on every labor line.
+    /// </summary>
+    /// <param name="dto">The claim as the form would show it. It is changed by the checks: pass a throwaway.</param>
+    public IReadOnlyList<string> DmsDraftProblems(WarrantyClaim claim, WarrantyClaimDTO dto)
+    {
+        var problems = new WarrantyClaimValidator().Validate(dto).Errors.Select(x => x.ErrorMessage).ToList();
+
+        if (MissesLaborHours(dto))
+            problems.Add(MissingLaborHoursMessage);
+
+        try
+        {
+            this.WarrantyLinesValidationAndTransformation(ActionTypes.Update, claim, dto, isDistributor: false);
+        }
+        catch (ShiftEntityException ex)
+        {
+            problems.Add(ex.Message.Body);
+        }
+
+        return problems.Distinct().ToList();
+    }
+
+    public const string MissingLaborHoursMessage = "Enter the hours of every labor line.";
+
+    /// <summary>
+    /// A labor line of a DMS claim without hours. A draft's unknown hours (no model year, or none in the flat-rate
+    /// manual for it) are stored as 0, since the column takes no null: the dealer enters them, and 0 is never claimed.
+    /// </summary>
+    public static bool MissesLaborHours(WarrantyClaimDTO dto) =>
+        dto.WarrantyClaimLaborLines.Any(x => x.Hour is null or <= 0);
+
     public async Task ValidationAndAssignCalculatedFieldsAsync(ActionTypes actionTypes, WarrantyClaim claim, WarrantyClaimDTO dto, bool isDistributor)
     {
         if (actionTypes == ActionTypes.Update)

@@ -211,7 +211,11 @@ public class WarrantyClaim : ShiftEntity<WarrantyClaim>,
     [MaxLength(200)]
     public string? SourceRef { get; set; }
 
-    /// <summary>A hash of the work order's lines when the draft was made, to tell later whether it changed.</summary>
+    /// <summary>
+    /// A hash of the work order's lines as the claim last saw them: when the draft was made, then whenever a change
+    /// in the DMS was reported on it (<see cref="DmsChange"/>), so the same change is not reported again. Null when
+    /// the work order was last seen reopened or deleted.
+    /// </summary>
     [Column(TypeName = "varchar")]
     [MaxLength(128)]
     public string? SourceHash { get; set; }

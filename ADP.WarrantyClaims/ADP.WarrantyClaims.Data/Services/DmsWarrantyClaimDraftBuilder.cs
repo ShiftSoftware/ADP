@@ -61,7 +61,7 @@ public static class DmsWarrantyClaimDraftBuilder
             Odometer = request.Odometer,
             DeliveryDate = deliveryDate,
 
-            // Pre-filled with the work order's labor text (the DMS SERTEXT), which the dealer rewrites on the form.
+            // Left for the dealer, in English (see the class remarks); the work order's labor text is in DmsLaborText.
             Condition = "",
             Cause = "",
             Remedy = "",

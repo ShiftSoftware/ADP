@@ -144,6 +144,11 @@ public class WarrantyClaimRepository :
             dto.WarrantyClaimPartLines.ForEach(x => x.DistributorPrice = null);
         }
 
+        // A DMS draft's unknown hours are stored as 0 (the column takes no null): shown as not entered yet, so the
+        // dealer has to enter them before the claim saves.
+        if (entity.Source == ClaimSource.Dms && entity.ClaimStatus == ClaimStatus.Draft)
+            dto.WarrantyClaimLaborLines.Where(x => x.Hour == 0).ToList().ForEach(x => x.Hour = null);
+
         return dto;
     }
 
@@ -168,6 +173,11 @@ public class WarrantyClaimRepository :
             : entity.CompanyBranchID;
 
         await this.warrantyClaimService.ApplyCurrencyAsync(actionType, entity, dto, companyBranchID, canSetRate: asDistributor, this.GetCurrentCurrencyRateAsync);
+
+        // The dealer completing a DMS draft: its unknown hours were stored as 0, and 0 hours are never claimed.
+        if (entity.Source == ClaimSource.Dms && !creatingDmsDraft && !asDistributor && WarrantyClaimService.MissesLaborHours(dto))
+            throw new ShiftEntityException(new Message("Error in Labor Lines", WarrantyClaimService.MissingLaborHoursMessage),
+                additionalData: new Dictionary<string, object> { ["ErrorCode"] = "MissingLaborHours" });
 
         this.warrantyClaimService.WarrantyLinesValidationAndTransformation(actionType, entity, dto, asDistributor, isDmsDraft: creatingDmsDraft);
 
@@ -529,6 +539,9 @@ public class WarrantyClaimRepository :
 
     public async Task UpdateClaimStatusAsync(List<WarrantyClaim> items, UpdateStatusActionTypes actionType, string? inputText)
     {
+        if (actionType == UpdateStatusActionTypes.SubmitToDistributor)
+            await this.EnsureDmsDraftsAreCompleteAsync(items);
+
         this.sharedClaimService.UpdateClaimStatus(
             items.Select(x => (IClaim)x).ToList(),
             actionType, inputText
@@ -548,6 +561,34 @@ public class WarrantyClaimRepository :
         }
 
         await this.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// A DMS draft is saved by the system with only what the work order knows, and submitting from the claim list
+    /// doesn't go through the form. So a draft is submitted only once it passes what a save from the form checks
+    /// (<see cref="WarrantyClaimService.DmsDraftProblems"/>); a claim typed in by hand already passed it to exist.
+    /// </summary>
+    private async Task EnsureDmsDraftsAreCompleteAsync(List<WarrantyClaim> items)
+    {
+        var incomplete = new List<Message>();
+
+        foreach (var claim in items.Where(x => x.Source == ClaimSource.Dms && x.ClaimStatus == ClaimStatus.Draft))
+        {
+            await this.db.Entry(claim).Collection(x => x.WarrantyClaimLaborLines).LoadAsync();
+            await this.db.Entry(claim).Collection(x => x.WarrantyClaimSubletLines).LoadAsync();
+            await this.db.Entry(claim).Collection(x => x.WarrantyClaimPartLines).LoadAsync();
+
+            var problems = this.warrantyClaimService.DmsDraftProblems(claim, await this.ViewAsync(claim));
+
+            if (problems.Count > 0)
+                incomplete.Add(new Message($"Claim #{claim.ClaimNumber}", string.Join(" ", problems)));
+        }
+
+        if (incomplete.Count > 0)
+            throw new ShiftEntityException(new Message(
+                "Complete the DMS drafts first",
+                "These claims were drafted from DMS work orders and are not complete yet. Open each one, complete it and save it, then submit.",
+                incomplete));
     }
 
     /// <summary>
