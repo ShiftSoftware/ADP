@@ -122,7 +122,7 @@ builder.Services.AddMenuApiServices<DB>(mvcBuilder, options =>
 // AddDbContext above does not need to. Both option actions apply, whichever order they run in.
 if (replicationIsConfigured)
 {
-    builder.Services.AddShiftEntityCosmosDbReplicationTrigger<DB>(x =>
+    builder.Services.AddShiftEntityCosmosDbReplicationOnSave<DB>(x =>
         x.AddMenuReplications<DB>(x.Services.GetRequiredKeyedService<CosmosClient>(CosmosAccounts.Replication)));
 }
 

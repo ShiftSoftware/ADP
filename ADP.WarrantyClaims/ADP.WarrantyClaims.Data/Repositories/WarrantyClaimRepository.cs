@@ -231,17 +231,13 @@ public class WarrantyClaimRepository :
             await this.warrantyClaimService.AutoGenerateFieldsAsync(q, upserted, dealerShortCode);
         }
 
+        // The sibling claims are tracked, so the caller's one save writes them with this claim.
         if (deliveryDateChanged && newDeliveryDate.HasValue)
-        {
-            var affected = await this.deliveryDateService.PropagateDeliveryDateAsync(
+            await this.deliveryDateService.PropagateDeliveryDateAsync(
                 upserted.VIN,
                 currentClaimId: upserted.ID,
                 newDeliveryDate.Value
             );
-
-            if (affected > 0)
-                await this.SaveChangesAsync();
-        }
 
         this.GenerateCSVEntries(entity);
 

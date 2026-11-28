@@ -30,7 +30,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<PackageReference Include="ShiftSoftware.ShiftEntity.EFCore" Version="2026.11.22.1" />
-		<PackageReference Include="ShiftSoftware.ShiftIdentity.Core" Version="2026.11.22.1" />
+		<PackageReference Include="ShiftSoftware.ShiftEntity.EFCore" Version="2026.11.24.1" />
+		<PackageReference Include="ShiftSoftware.ShiftIdentity.Core" Version="2026.11.24.1" />
 	</ItemGroup>
 </Project>

@@ -16,6 +16,7 @@ using ShiftSoftware.ShiftEntity.Core;
 using ShiftSoftware.ShiftEntity.Model.Dtos;
 using ShiftSoftware.ShiftEntity.Web;
 using ShiftSoftware.TypeAuth.Core;
+using ShiftSoftware.ShiftEntity.EFCore;
 
 namespace ShiftSoftware.ADP.Menus.API.Controllers;
 
@@ -106,8 +107,18 @@ public class VehicleModelController : ShiftEntitySecureControllerAsync<VehicleMo
         var vehicleModelId = hashIdService.Decode<VehicleModelDTO>(key);
         var replacementItemId = hashIdService.Decode<ReplacementItemDTO>(request.ReplacementItemID);
 
-        var pendingCleared = await vehicleModelRepository.PropagateReplacementItemAsync(vehicleModelId, replacementItemId, request);
-        return Ok(new PropagateReplacementItemResponseDTO { PendingCleared = pendingCleared });
+        try
+        {
+            var pendingCleared = await vehicleModelRepository.PropagateReplacementItemAsync(vehicleModelId, replacementItemId, request);
+            return Ok(new PropagateReplacementItemResponseDTO { PendingCleared = pendingCleared });
+        }
+        catch (AfterCommitException saved)
+        {
+            // The propagation is saved. This answer carries no message, and "not cleared" only leaves the form's
+            // pending badge in place until the page is reloaded.
+            SavedWithFailure.Log(saved, HttpContext.RequestServices);
+            return Ok(new PropagateReplacementItemResponseDTO { PendingCleared = false });
+        }
     }
 
     [HttpPost("CheckReplacementItemMenuUsage/{key}")]

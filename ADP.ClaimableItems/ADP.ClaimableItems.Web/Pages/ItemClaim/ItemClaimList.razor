@@ -40,7 +40,7 @@
                               Size="Size.Small"
                               StartIcon="@Icons.Material.Filled.Check"
                               DialogIcon="@Icons.Material.Filled.Check"
-                              Confirm
+                              DisableConfirmByTypingCount
                               DialogColor="Color.Success"
                               OnResult="StatusUpdateResponse"
                               EndPoint="@($"{CIOptions.Value.ResolvedRoutePrefix}ItemClaim/UpdateStatus/{UpdateStatusActionTypes.DistributorAccepted}")"
@@ -53,7 +53,7 @@
                               Size="Size.Small"
                               StartIcon="@Icons.Material.Filled.Warning"
                               DialogIcon="@Icons.Material.Filled.Warning"
-                              Confirm
+                              DisableConfirmByTypingCount
                               DialogTitle="Mark as Error"
                               DialogConfirmText="Save"
                               DialogColor="Color.Warning"
@@ -73,7 +73,7 @@
                               Size="Size.Small"
                               StartIcon="@Icons.Material.Filled.Error"
                               DialogIcon="@Icons.Material.Filled.Error"
-                              Confirm
+                              DisableConfirmByTypingCount
                               DialogColor="Color.Error"
                               OnResult="StatusUpdateResponse"
                               EndPoint="@($"{CIOptions.Value.ResolvedRoutePrefix}ItemClaim/UpdateStatus/{UpdateStatusActionTypes.DistributorRejected}")"

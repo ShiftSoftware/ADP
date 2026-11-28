@@ -46,7 +46,7 @@ public static class ClaimableItemsReplicationExtensions
     /// Opt-in Cosmos replication for the claimable-items catalog: ClaimableItem → ServiceItemModel,
     /// Campaign → ServiceCampaignModel (+ fan-out UpdateReference onto ServiceItemModel), and
     /// CampaignVinEntry → CampaignVinEntryModel. Call this from inside the consumer's
-    /// <c>AddShiftEntityCosmosDbReplicationTrigger</c> callback, passing the org Cosmos client.
+    /// <c>AddShiftEntityCosmosDbReplicationOnSave</c> callback, passing the org Cosmos client.
     /// A read-only consumer (e.g. a consumer that is fed by its sync agent) simply does NOT call this,
     /// so the module replicates nothing — the extension point that keeps the module usable both ways.
     /// </summary>

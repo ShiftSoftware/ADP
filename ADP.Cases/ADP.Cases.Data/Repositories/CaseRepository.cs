@@ -9,15 +9,14 @@ using ShiftSoftware.ShiftEntity.EFCore;
 using ShiftSoftware.ShiftEntity.Model;
 using ShiftSoftware.ShiftEntity.Model.Dtos;
 using ShiftSoftware.ShiftEntity.Model.Flags;
-using System.Linq.Expressions;
 using System.Net;
 using System.Security.Claims;
 
 namespace ShiftSoftware.ADP.Cases.Data.Repositories;
 
 /// <summary>
-/// What every case type's repository does: turns a save into a status change, applies the actions and notes, hides
-/// drafts from the distributor and numbers a new case.
+/// What every case type's repository does: turns a save into a status change, applies the actions and notes, keeps a
+/// dealer's draft the dealer's and numbers a new case.
 /// </summary>
 /// <remarks>
 /// The rules are the case type's validation, <see cref="CaseDefinition{TStatus, TTrigger}"/> and
@@ -36,7 +35,6 @@ public abstract class CaseRepository<TDb, TCase, TListDTO, TDTO, THistory, TStat
 {
     private readonly CaseDefinition<TStatus, TTrigger> definition;
     private readonly CaseFlow<TCase, THistory, TStatus, TTrigger> flow;
-    private readonly Expression<Func<TCase, bool>> isNotDraft;
 
     protected CaseRepository(
         TDb db,
@@ -45,7 +43,6 @@ public abstract class CaseRepository<TDb, TCase, TListDTO, TDTO, THistory, TStat
     {
         this.definition = definition;
         flow = new(definition);
-        isNotDraft = IsNot(definition.Draft);
     }
 
     // ----- What a case type says -----
@@ -66,23 +63,6 @@ public abstract class CaseRepository<TDb, TCase, TListDTO, TDTO, THistory, TStat
 
     /// <summary>Gives a new case its number.</summary>
     protected abstract void SetNumber(TCase raised, long number);
-
-    // ----- Reading -----
-
-    /// <summary>
-    /// Everything the grants allow, less dealers' drafts when the distributor is asking. Here rather than in the list,
-    /// so opening a case and acting on it get it too.
-    /// </summary>
-    public override async ValueTask<IQueryable<TCase>> GetIQueryable(
-        DateTimeOffset? asOf,
-        List<string>? includes,
-        bool disableDefaultDataLevelAccess,
-        bool disableGlobalFilters)
-    {
-        var query = await base.GetIQueryable(asOf, includes, disableDefaultDataLevelAccess, disableGlobalFilters);
-
-        return IsDistributor ? query.Where(isNotDraft) : query;
-    }
 
     // ----- Saving -----
 
@@ -137,6 +117,17 @@ public abstract class CaseRepository<TDb, TCase, TListDTO, TDTO, THistory, TStat
         SetNumber(raised, (await NumbersOf(companyID).MaxAsync(x => (long?)x) ?? 0) + 1);
     }
 
+    /// <summary>Deletes a case. The distributor reads a dealer's draft but only the dealer may delete it.</summary>
+    public override ValueTask<TCase> DeleteAsync(TCase entity, long? userId, bool disableDefaultDataLevelAccess, bool disableGlobalFilters)
+    {
+        if (IsDistributor && entity.Status is { } status && EqualityComparer<TStatus>.Default.Equals(status, definition.Draft))
+            throw new ShiftEntityException(new Message(
+                "Not Allowed",
+                $"This {definition.Noun} is a dealer's draft. Only the dealer can delete it."), (int)HttpStatusCode.Forbidden);
+
+        return base.DeleteAsync(entity, userId, disableDefaultDataLevelAccess, disableGlobalFilters);
+    }
+
     // ----- Actions and notes -----
 
     /// <inheritdoc/>
@@ -185,17 +176,6 @@ public abstract class CaseRepository<TDb, TCase, TListDTO, TDTO, THistory, TStat
 
     protected ShiftEntityException NotFound() =>
         new(new Message("Not Found", $"This {definition.Noun} does not exist."), (int)HttpStatusCode.NotFound);
-
-    private static Expression<Func<TCase, bool>> IsNot(TStatus status)
-    {
-        var x = Expression.Parameter(typeof(TCase), "x");
-
-        return Expression.Lambda<Func<TCase, bool>>(
-            Expression.NotEqual(
-                Expression.Property(x, nameof(ICase<TStatus>.Status)),
-                Expression.Constant(status, typeof(TStatus?))),
-            x);
-    }
 }
 
 /// <summary>The actions of a case type's repository, as its endpoints call them. The caller saves.</summary>

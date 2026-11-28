@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Localization;
 using Microsoft.Extensions.Options;
+using ShiftSoftware.ADP.Cases.Data;
 using ShiftSoftware.ADP.Cases.Shared;
 using ShiftSoftware.ADP.Cases.Shared.DTOs;
 using ShiftSoftware.ADP.Cases.Shared.Enums;
@@ -16,6 +17,7 @@ using ShiftSoftware.ADP.ClaimableItems.Shared.DTOs.ItemClaim;
 using ShiftSoftware.ADP.ClaimableItems.Shared.Localization;
 using ShiftSoftware.ShiftEntity.Core;
 using ShiftSoftware.ShiftEntity.Core.Services;
+using ShiftSoftware.ShiftEntity.EFCore;
 using ShiftSoftware.ShiftEntity.Model;
 using ShiftSoftware.ShiftEntity.Model.Dtos;
 using ShiftSoftware.ShiftEntity.Web;
@@ -228,7 +230,23 @@ public class ItemClaimController : ShiftEntitySecureControllerAsync<ItemClaimRep
 
                 this.repository.Add(item);
 
-                await this.repository.SaveChangesAsync();
+                try
+                {
+                    await this.repository.SaveChangesAsync();
+                }
+                catch (AfterCommitException saved)
+                {
+                    // The claim is saved: a failure here must not send the user to claim it again.
+                    SavedWithFailure.Log(saved, HttpContext.RequestServices);
+
+                    return Ok(new
+                    {
+                        Success = true,
+                        ID = item.ID.ToString(),
+                        Message = saved.SavedMessage(),
+                        SavedWithFailure = true,
+                    });
+                }
 
                 var tokenResult = await this.PrintToken(item.ID.ToString()) as OkObjectResult;
 
@@ -265,7 +283,14 @@ public class ItemClaimController : ShiftEntitySecureControllerAsync<ItemClaimRep
 
         try
         {
-            await this.repository.UpdateClaimStatusAsync(items, actionType, inputText);
+            try
+            {
+                await this.repository.UpdateClaimStatusAsync(items, actionType, inputText);
+            }
+            catch (AfterCommitException saved)
+            {
+                return Ok(SavedWithFailure.Answer(saved, items.Select(x => new ItemClaimListDTO { }), HttpContext.RequestServices));
+            }
 
             // NOTE: the Entity payload is a list of default-valued ItemClaimListDTOs the client never reads.
             return Ok(new ShiftEntityResponse<IEnumerable<ItemClaimListDTO>>()
@@ -297,7 +322,7 @@ public class ItemClaimController : ShiftEntitySecureControllerAsync<ItemClaimRep
         if (!Can(Access.Read))
             return Forbid();
 
-        return await RespondAsync(() => this.repository.ApplyActionAsync(HttpContext.RequestServices.GetRequiredService<IHashIdService>().Decode<ItemClaimDTO>(key), actionType, action?.Comment));
+        return await RespondAsync(key, id => this.repository.ApplyActionAsync(id, actionType, action?.Comment));
     }
 
     /// <summary>Adds a note to a claim: a history line that moves nothing. Answers with the claim as it now reads.</summary>
@@ -308,17 +333,24 @@ public class ItemClaimController : ShiftEntitySecureControllerAsync<ItemClaimRep
         if (!Can(Access.Write))
             return Forbid();
 
-        return await RespondAsync(() => this.repository.AddNoteAsync(HttpContext.RequestServices.GetRequiredService<IHashIdService>().Decode<ItemClaimDTO>(key), note?.Comment));
+        return await RespondAsync(key, id => this.repository.AddNoteAsync(id, note?.Comment));
     }
 
     private bool Can(Access access) =>
         !options.Value.EnableClaimableItemsActionTreeAuthorization || options.Value.ClaimingAction is not { } action || typeAuthService.Can(action, access);
 
-    private async Task<IActionResult> RespondAsync(Func<Task<ItemClaim>> apply)
+    private async Task<IActionResult> RespondAsync(string key, Func<long, Task<ItemClaim>> apply)
     {
+        var id = HttpContext.RequestServices.GetRequiredService<IHashIdService>().Decode<ItemClaimDTO>(key);
+
         try
         {
-            return Ok(new ShiftEntityResponse<ItemClaimDTO>(await this.repository.ViewAsync(await apply())));
+            return Ok(new ShiftEntityResponse<ItemClaimDTO>(await this.repository.ViewAsync(await apply(id))));
+        }
+        catch (AfterCommitException saved)
+        {
+            // The repository saved before the step that failed, so the claim reads as it now is.
+            return Ok(SavedWithFailure.Answer(saved, await this.repository.ViewAsync((await this.repository.FindAsync(id))!), HttpContext.RequestServices));
         }
         catch (ShiftEntityException ex)
         {

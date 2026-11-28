@@ -19,7 +19,10 @@ public sealed class CaseDefinition<TStatus, TTrigger>
     /// <summary>Where a case starts when it is sent straight away.</summary>
     public required TStatus Initial { get; init; }
 
-    /// <summary>Where a case starts when the dealer keeps it as a draft. Only its dealership sees it.</summary>
+    /// <summary>
+    /// Where a case starts when the dealer keeps it as a draft. The distributor can read it but not change it until the
+    /// dealer sends it in.
+    /// </summary>
     public required TStatus Draft { get; init; }
 
     /// <summary>
@@ -95,8 +98,7 @@ public sealed class CaseDefinition<TStatus, TTrigger>
     {
         ArgumentNullException.ThrowIfNull(actor);
 
-        // A draft is the dealer's. One from the distributor would skip the required fields and then be hidden from the
-        // person who raised it.
+        // A draft is the dealer's. One from the distributor would skip the required fields.
         if (current is null)
             return actor.IsElevated && OpensAsDraft(requested)
                 ? Refuse($"Only a dealer can save a {Noun} as a draft.")
@@ -105,8 +107,12 @@ public sealed class CaseDefinition<TStatus, TTrigger>
         if (!actor.IsElevated && ClosedToDealer.Contains(current.Value))
             return Refuse($"This {Noun} is [{current.Value.Describe()}] and can no longer be edited by the dealer.");
 
+        // The distributor reads a draft but does not change it. The form sends the stored status back, so the edit
+        // would otherwise go through.
         if (requested is null || Same(requested.Value, current.Value))
-            return CaseSaveResolution<TTrigger>.NoStatusChange;
+            return actor.IsElevated && Same(current.Value, Draft)
+                ? Refuse($"This {Noun} is still the dealer's draft. It can be changed once the dealer sends it in.")
+                : CaseSaveResolution<TTrigger>.NoStatusChange;
 
         if (!actor.IsElevated && Same(current.Value, Draft) && Same(requested.Value, Initial))
             return CaseSaveResolution<TTrigger>.Apply(Submit);

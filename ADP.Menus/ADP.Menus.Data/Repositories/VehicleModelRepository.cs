@@ -329,7 +329,18 @@ public class VehicleModelRepository : ShiftRepository<ShiftDbContext, VehicleMod
             }
         }
 
-        await db.SaveChangesAsync();
+        // A step after the commit failing leaves the rows saved, so the pending flag is still worked out below; the
+        // failure is passed on at the end.
+        AfterCommitException? afterCommit = null;
+
+        try
+        {
+            await db.SaveChangesAsync();
+        }
+        catch (AfterCommitException saved)
+        {
+            afterCommit = saved;
+        }
 
         // Clear pending when there are no stale variants left. A variant is stale if it
         // either lacks a MenuItem for this RIVM, or its MenuItem.LastPropagatedAt is older
@@ -353,9 +364,20 @@ public class VehicleModelRepository : ShiftRepository<ShiftDbContext, VehicleMod
             {
                 rivm.HasPendingPropagation = false;
                 rivm.PendingSince = null;
-                await db.SaveChangesAsync();
+
+                try
+                {
+                    await db.SaveChangesAsync();
+                }
+                catch (AfterCommitException saved)
+                {
+                    afterCommit = afterCommit is null ? saved : new AfterCommitException([.. afterCommit.Failures, .. saved.Failures]);
+                }
             }
         }
+
+        if (afterCommit is not null)
+            throw afterCommit;
 
         return !rivm.HasPendingPropagation;
     }

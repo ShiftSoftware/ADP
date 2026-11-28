@@ -2,10 +2,12 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using ShiftSoftware.ADP.Cases.Data.Entities;
 using ShiftSoftware.ADP.Cases.Shared.DTOs.Certificate;
+using ShiftSoftware.ADP.Cases.Data;
 using ShiftSoftware.ADP.ClaimableItems.API.Extensions;
 using ShiftSoftware.ADP.ClaimableItems.Data.Repositories;
 using ShiftSoftware.ADP.ClaimableItems.Shared.DTOs.ItemClaim;
 using ShiftSoftware.ADP.ClaimableItems.Shared.DTOs.ItemClaimCertificate;
+using ShiftSoftware.ShiftEntity.EFCore;
 using ShiftSoftware.ShiftEntity.Model;
 using ShiftSoftware.ShiftEntity.Web;
 
@@ -33,7 +35,14 @@ public class ItemClaimCertificateController : ShiftEntitySecureControllerAsync<I
 
         try
         {
-            await this.repository.Invoice(items, invoiceDate);
+            try
+            {
+                await this.repository.Invoice(items, invoiceDate);
+            }
+            catch (AfterCommitException saved)
+            {
+                return Ok(SavedWithFailure.Answer(saved, items.Select(x => new ItemClaimListDTO { }), HttpContext.RequestServices));
+            }
 
             // NOTE: the Entity payload is a list of default-valued DTOs the client never reads.
             return Ok(new ShiftEntityResponse<IEnumerable<ItemClaimListDTO>>()

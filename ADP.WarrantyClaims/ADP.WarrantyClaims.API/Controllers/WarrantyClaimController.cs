@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using ShiftSoftware.ADP.Cases.Data;
 using ShiftSoftware.ADP.Cases.Shared;
 using ShiftSoftware.ADP.Cases.Shared.DTOs;
 using ShiftSoftware.ADP.Cases.Shared.Enums;
@@ -14,6 +15,7 @@ using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs.WarrantyClaim;
 using ShiftSoftware.ADP.WarrantyClaims.Data.Services;
 using ShiftSoftware.ShiftEntity.Core;
 using ShiftSoftware.ShiftEntity.Core.Services;
+using ShiftSoftware.ShiftEntity.EFCore;
 using ShiftSoftware.ShiftEntity.Model;
 using ShiftSoftware.ShiftEntity.Model.HashIds;
 using ShiftSoftware.ShiftEntity.Print;
@@ -68,7 +70,14 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
 
         try
         {
-            await this.repository.UpdateClaimStatusAsync(items, actionType, inputText);
+            try
+            {
+                await this.repository.UpdateClaimStatusAsync(items, actionType, inputText);
+            }
+            catch (AfterCommitException saved)
+            {
+                return Ok(SavedWithFailure.Answer(saved, items.Select(x => new WarrantyClaimListDTO { }), HttpContext.RequestServices));
+            }
 
             return Ok(new ShiftEntityResponse<IEnumerable<WarrantyClaimListDTO>>()
             {
@@ -99,7 +108,7 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
         if (!Can(Access.Read))
             return Forbid();
 
-        return await RespondAsync(() => this.repository.ApplyActionAsync(hashIdService.Decode<WarrantyClaimDTO>(key), actionType, action?.Comment));
+        return await RespondAsync(key, id => this.repository.ApplyActionAsync(id, actionType, action?.Comment));
     }
 
     /// <summary>Adds a note to a claim: a history line that moves nothing. Answers with the claim as it now reads.</summary>
@@ -110,17 +119,24 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
         if (!Can(Access.Write))
             return Forbid();
 
-        return await RespondAsync(() => this.repository.AddNoteAsync(hashIdService.Decode<WarrantyClaimDTO>(key), note?.Comment));
+        return await RespondAsync(key, id => this.repository.AddNoteAsync(id, note?.Comment));
     }
 
     private bool Can(Access access) =>
         !options.Value.EnableWarrantyClaimsActionTreeAuthorization || options.Value.WarrantyClaimAction is not { } action || typeAuthService.Can(action, access);
 
-    private async Task<IActionResult> RespondAsync(Func<Task<ShiftSoftware.ADP.WarrantyClaims.Data.Entities.WarrantyClaim>> apply)
+    private async Task<IActionResult> RespondAsync(string key, Func<long, Task<ShiftSoftware.ADP.WarrantyClaims.Data.Entities.WarrantyClaim>> apply)
     {
+        var id = hashIdService.Decode<WarrantyClaimDTO>(key);
+
         try
         {
-            return Ok(new ShiftEntityResponse<WarrantyClaimDTO>(await this.repository.ViewAsync(await apply())));
+            return Ok(new ShiftEntityResponse<WarrantyClaimDTO>(await this.repository.ViewAsync(await apply(id))));
+        }
+        catch (AfterCommitException saved)
+        {
+            // The repository saved before the step that failed, so the claim reads as it now is.
+            return Ok(SavedWithFailure.Answer(saved, await this.repository.ViewAsync((await this.repository.FindAsync(id))!), HttpContext.RequestServices));
         }
         catch (ShiftEntityException ex)
         {
@@ -148,7 +164,17 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
 
         try
         {
-            var affected = await this.repository.OverrideDeliveryDateAsync(items, deliveryDate);
+            int affected;
+
+            try
+            {
+                affected = await this.repository.OverrideDeliveryDateAsync(items, deliveryDate);
+            }
+            catch (AfterCommitException saved)
+            {
+                // Only a save that changed claims runs the steps after the commit, so the list does not say none were.
+                return Ok(SavedWithFailure.Answer(saved, items.Select(x => new WarrantyClaimListDTO { }), HttpContext.RequestServices));
+            }
 
             return Ok(new ShiftEntityResponse<IEnumerable<WarrantyClaimListDTO>>()
             {
@@ -283,7 +309,15 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
             exportableStream.Seek(0, SeekOrigin.Begin);
 
             // The CSV is built before the save. If building it fails, no claim is marked as Exported.
-            await this.repository.SaveChangesAsync();
+            try
+            {
+                await this.repository.SaveChangesAsync();
+            }
+            catch (AfterCommitException saved)
+            {
+                // The claims are marked as Exported, so the file must reach the user. A file carries no message.
+                SavedWithFailure.Log(saved, HttpContext.RequestServices);
+            }
 
             return File(exportableStream, "text/csv; charset=utf-8", $"warranty-claims-{DateTime.UtcNow:yyyyMMddHHmmss}.csv");
         }

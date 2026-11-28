@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
+using ShiftSoftware.ADP.Cases.Data;
 using ShiftSoftware.ADP.Cases.Data.Repositories;
 using ShiftSoftware.ADP.Cases.Shared;
 using ShiftSoftware.ADP.Cases.Shared.DTOs;
@@ -85,7 +86,14 @@ public abstract class CaseController<TRepository, TCase, TListDTO, TDTO, TStatus
         {
             repository.ApplyActionToAll(await GetSelectedEntitiesAsync(action.Selection), trigger, action.Comment);
 
-            await repository.SaveChangesAsync();
+            try
+            {
+                await repository.SaveChangesAsync();
+            }
+            catch (AfterCommitException saved)
+            {
+                return Ok(SavedWithFailure.Answer(saved, action.Selection.Items, HttpContext.RequestServices));
+            }
 
             return Ok(new ShiftEntityResponse<IList<TListDTO>> { Entity = action.Selection.Items });
         }
@@ -125,7 +133,14 @@ public abstract class CaseController<TRepository, TCase, TListDTO, TDTO, TStatus
         {
             var changed = await apply();
 
-            await repository.SaveChangesAsync();
+            try
+            {
+                await repository.SaveChangesAsync();
+            }
+            catch (AfterCommitException saved)
+            {
+                return Ok(SavedWithFailure.Answer(saved, await repository.ViewAsync(changed), HttpContext.RequestServices));
+            }
 
             return Ok(new ShiftEntityResponse<TDTO>(await repository.ViewAsync(changed)));
         }

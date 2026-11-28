@@ -1,12 +1,14 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using ShiftSoftware.ADP.Cases.Data;
 using ShiftSoftware.ADP.ClaimableItems.API.Extensions;
 using ShiftSoftware.ADP.ClaimableItems.Data.Entities;
 using ShiftSoftware.ADP.ClaimableItems.Data.Repositories;
 using ShiftSoftware.ADP.ClaimableItems.Data.Services;
 using ShiftSoftware.ADP.ClaimableItems.Shared.DTOs.ClaimableItemContract;
 using ShiftSoftware.ShiftEntity.Core;
+using ShiftSoftware.ShiftEntity.EFCore;
 using ShiftSoftware.ShiftEntity.Model;
 using ShiftSoftware.ShiftEntity.Web;
 using ShiftSoftware.ShiftIdentity.Core.DTOs.Country;
@@ -133,7 +135,15 @@ public class ClaimableItemContractController : ShiftEntitySecureControllerAsync<
         try
         {
             var contract = await action(repository, hashIdService.Decode<ClaimableItemContractDTO>(key), HttpContext.GetUserID());
-            await repository.SaveChangesAsync();
+
+            try
+            {
+                await repository.SaveChangesAsync();
+            }
+            catch (AfterCommitException saved)
+            {
+                return Ok(SavedWithFailure.Answer(saved, await repository.ViewAsync(contract), HttpContext.RequestServices));
+            }
 
             return Ok(new ShiftEntityResponse<ClaimableItemContractDTO>(await repository.ViewAsync(contract)));
         }

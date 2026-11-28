@@ -36,7 +36,7 @@
 
 	<!-- The trigger and catch-up replication framework the SQL-to-Cosmos half builds on. -->
 	<ItemGroup>
-		<PackageReference Include="ShiftSoftware.ShiftEntity.CosmosDbReplication" Version="2026.11.22.1" />
+		<PackageReference Include="ShiftSoftware.ShiftEntity.CosmosDbReplication" Version="2026.11.24.1" />
 	</ItemGroup>
 
 	<!--

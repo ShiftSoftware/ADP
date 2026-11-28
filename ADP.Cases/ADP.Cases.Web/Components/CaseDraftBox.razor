@@ -9,7 +9,7 @@
                      Value="Value"
                      ValueChanged="ValueChanged" />
         <MudText Typo="Typo.caption" Class="mud-text-secondary">
-            A draft stays with your dealership. It is not sent to @DistributorName and does not have to be complete. To send it, clear this box and save.
+            A draft does not have to be complete. @DistributorAtSentenceStart can read it but cannot answer or change it until you send it. To send it, clear this box and save.
         </MudText>
     </MudItem>
 </ConditionalSection>
@@ -30,4 +30,7 @@
     /// <summary>What the distributor is called in a sentence.</summary>
     [Parameter]
     public string DistributorName { get; set; } = "the distributor";
+
+    private string DistributorAtSentenceStart =>
+        DistributorName.Length == 0 ? DistributorName : char.ToUpperInvariant(DistributorName[0]) + DistributorName[1..];
 }

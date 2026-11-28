@@ -36,7 +36,7 @@
                               Size="Size.Small"
                               StartIcon="@Icons.Material.Filled.Check"
                               DialogIcon="@Icons.Material.Filled.Check"
-                              Confirm
+                              DisableConfirmByTypingCount
                               DialogTitle="Invoice"
                               DialogConfirmText="Save"
                               DialogColor="Color.Tertiary"
@@ -55,6 +55,7 @@
                               Variant="Variant.Outlined"
                               Size="Size.Small"
                               StartIcon="@Icons.Material.Filled.Download"
+                              DisableConfirm
                               OnResponse="CSVExportResponse"
                               Endpoint="WarrantyCertificate/ExportCSV"
                               T="CertificateListDTO">

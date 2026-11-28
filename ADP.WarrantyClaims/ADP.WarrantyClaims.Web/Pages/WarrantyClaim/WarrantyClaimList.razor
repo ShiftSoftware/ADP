@@ -47,7 +47,7 @@
                               Size="Size.Small"
                               StartIcon="@Icons.Material.Filled.Check"
                               DialogIcon="@Icons.Material.Filled.Check"
-                              Confirm
+                              DisableConfirmByTypingCount
                               DialogColor="Color.Success"
                               OnResult="StatusUpdateResponse"
                               Endpoint="@($"WarrantyClaim/UpdateStatus/{UpdateStatusActionTypes.DistributorAccepted}")"
@@ -60,7 +60,7 @@
                               Size="Size.Small"
                               StartIcon="@Icons.Material.Filled.Warning"
                               DialogIcon="@Icons.Material.Filled.Warning"
-                              Confirm
+                              DisableConfirmByTypingCount
                               DialogTitle="Mark as Error"
                               DialogConfirmText="Save"
                               DialogColor="Color.Warning"
@@ -82,7 +82,7 @@
                                   Size="Size.Small"
                                   StartIcon="@Icons.Material.Filled.EditCalendar"
                                   DialogIcon="@Icons.Material.Filled.EditCalendar"
-                                  Confirm
+                                  DisableConfirmByTypingCount
                                   DialogTitle="Update Delivery Date"
                                   DialogConfirmText="Apply to VIN"
                                   DialogColor="Color.Info"
@@ -108,7 +108,7 @@
                               Size="Size.Small"
                               StartIcon="@Icons.Material.Filled.Error"
                               DialogIcon="@Icons.Material.Filled.Error"
-                              Confirm
+                              DisableConfirmByTypingCount
                               DialogColor="Color.Error"
                               OnResult="StatusUpdateResponse"
                               Endpoint="@($"WarrantyClaim/UpdateStatus/{UpdateStatusActionTypes.DistributorRejected}")"
@@ -130,7 +130,7 @@
                               Size="Size.Small"
                               StartIcon="@Icons.Material.Filled.CurrencyExchange"
                               DialogIcon="@Icons.Material.Filled.CurrencyExchange"
-                              Confirm
+                              DisableConfirmByTypingCount
                               DialogColor="Color.Default"
                               OnResult="StatusUpdateResponse"
                               Endpoint="@($"WarrantyClaim/RegenerateCSVEntries")"
@@ -146,7 +146,7 @@
                               Variant="Variant.Outlined"
                               Size="Size.Small"
                               StartIcon="@Icons.Material.Filled.Check"
-                              Confirm
+                              DisableConfirmByTypingCount
                               DialogColor="Color.Info"
                               OnResult="StatusUpdateResponse"
                               Endpoint="@($"WarrantyClaim/UpdateStatus/{UpdateStatusActionTypes.SubmitToDistributor}")"
@@ -165,7 +165,7 @@
                               Variant="Variant.Outlined"
                               Size="Size.Small"
                               StartIcon="@Icons.Material.Filled.Numbers"
-                              Confirm
+                              DisableConfirmByTypingCount
                               DialogConfirmText="Save"
                               DialogIcon="@Icons.Material.Filled.Numbers"
                               DialogTitle="Assign Invoice No."
@@ -189,7 +189,7 @@
                               DialogColor="Color.Error"
                               OnResult="StatusUpdateResponse"
                               Endpoint="@($"WarrantyClaim/UpdateStatus/{UpdateStatusActionTypes.ManufacturerRejected}")"
-                              Confirm
+                              DisableConfirmByTypingCount
                               T="WarrantyClaimListDTO">
                     Manufacturer Rejected
                 </ActionButton> *@
@@ -206,7 +206,7 @@
                                   OnResponse="CSVExportResponse"
                                   DialogConfirmText="Export"
                                   Endpoint="@($"WarrantyClaim/ExportManufacturerCSV?invoice={Uri.EscapeDataString(inputText ?? "")}&rates={Uri.EscapeDataString(System.Text.Json.JsonSerializer.Serialize(this.uiRates))}")"
-                                  Confirm
+                                  DisableConfirmByTypingCount
                                   T="WarrantyClaimListDTO">
                         <DialogBodyTemplate>
                             @*                             <pre>
@@ -249,7 +249,7 @@
                               DialogIcon="@Icons.Material.Filled.Paid"
                               DialogColor="Color.Success"
                               OnResult="StatusUpdateResponse"
-                              Confirm
+                              DisableConfirmByTypingCount
                               Endpoint="@($"WarrantyClaim/UpdateStatus/{UpdateStatusActionTypes.ManufacturerPaid}")"
                               T="WarrantyClaimListDTO">
                     Paid
@@ -262,7 +262,7 @@
                               DialogIcon="@Icons.Material.Filled.Refresh"
                               DialogColor="Color.Dark"
                               OnResult="StatusUpdateResponse"
-                              Confirm
+                              DisableConfirmByTypingCount
                               Action="@($"WarrantyClaim/UpdateStatus/{UpdateStatusActionTypes.ManufacturerReset}")"
                               T="WarrantyClaimListDTO">
                     Reset
