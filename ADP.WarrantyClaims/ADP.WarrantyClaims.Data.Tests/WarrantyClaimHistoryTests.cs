@@ -104,6 +104,34 @@ public class WarrantyClaimHistoryTests
     }
 
     [Fact]
+    public async Task A_dealer_neither_sees_nor_clears_the_manufacturers_side()
+    {
+        await using var host = new Host();
+        var id = await host.CreateAsync(isDistributor: false);
+
+        using (var scope = host.As(isDistributor: true))
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ShiftDbContext>();
+            var claim = await db.Set<WarrantyClaim>().SingleAsync(x => x.ID == id);
+            claim.ManufacturerStatus = WarrantyManufacturerClaimStatus.Rejected;
+            claim.ManufacturerErrorMessage = "not covered";
+            await db.SaveChangesAsync();
+        }
+
+        var dealer = await host.ViewAsync(id, isDistributor: false);
+        Assert.Null(dealer.ManufacturerStatus);
+        Assert.Null(dealer.ManufacturerErrorMessage);
+
+        dealer.Remedy = "edited";
+        await host.SaveAsync(id, dealer, isDistributor: false);
+
+        var distributor = await host.ViewAsync(id, isDistributor: true);
+        Assert.Equal("edited", distributor.Remedy);
+        Assert.Equal(WarrantyManufacturerClaimStatus.Rejected, distributor.ManufacturerStatus);
+        Assert.Equal("not covered", distributor.ManufacturerErrorMessage);
+    }
+
+    [Fact]
     public async Task A_copy_starts_its_own_history()
     {
         await using var host = new Host();

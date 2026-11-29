@@ -148,6 +148,8 @@ public class WarrantyClaimRepository :
             dto.WarrantyClaimSubletLines.ForEach(x => x.DistributorAmount = null);
             dto.WarrantyClaimPartLines.ForEach(x => x.DistributorPrice = null);
             dto.LaborRateDistributor = null;
+            dto.ManufacturerStatus = null;
+            dto.ManufacturerErrorMessage = null;
         }
 
         dto.StatusHistory = await WarrantyClaimHistory.Instance.ReadAsync(this.db, entity.ID, isDistributor);
@@ -199,16 +201,17 @@ public class WarrantyClaimRepository :
             }
         }
 
-        var stored = new { entity.ClaimStatus, entity.ManufacturerStatus, entity.ProcessDate, entity.DistributorErrorMessage, entity.InvoiceNo };
+        var stored = new { entity.ClaimStatus, entity.ManufacturerStatus, entity.ManufacturerErrorMessage, entity.ProcessDate, entity.DistributorErrorMessage, entity.InvoiceNo };
 
         var upserted = await base.UpsertAsync(entity, dto, actionType, userId, idempotencyKey, disableDefaultDataLevelAccess, disableGlobalFilters);
 
         // A save moves nothing: the actions, the certificates and the exports do. The service has given a new claim its
-        // first statuses. The distributor's form edits the invoice number.
+        // first statuses. The distributor's form edits the invoice number. A dealer's form has no manufacturer side.
         if (actionType == ActionTypes.Update)
         {
             upserted.ClaimStatus = stored.ClaimStatus;
             upserted.ManufacturerStatus = stored.ManufacturerStatus;
+            upserted.ManufacturerErrorMessage = stored.ManufacturerErrorMessage;
         }
 
         upserted.ProcessDate = stored.ProcessDate;

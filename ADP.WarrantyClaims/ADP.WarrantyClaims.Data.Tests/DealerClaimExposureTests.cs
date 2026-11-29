@@ -30,7 +30,7 @@ namespace ShiftSoftware.ADP.WarrantyClaims.Data.Tests;
 /// </summary>
 public class DealerClaimExposureTests
 {
-    private static readonly string[] WithheldFromDealerList = ["HourTotalDistributor", "TotalClaimAmountDistributor"];
+    private static readonly string[] WithheldFromDealerList = ["HourTotalDistributor", "ManufacturerErrorMessage", "ManufacturerStatus", "TotalClaimAmountDistributor"];
 
     [Fact]
     public async Task The_claim_list_withholds_exactly_the_distributor_figures()
@@ -217,6 +217,7 @@ public class DealerClaimExposureTests
                 VIN = "AAABBBBB000000001", VIN_WMI = "AAA", VIN_VDS = "BBBBB", VIN_CD = "0", VIN_VIS = "00000001",
                 LaborRate = 20, LaborRateUSD = 20, LaborRateDistributor = 30,
                 HourTotal = 1.5m, HourTotalDistributor = 1.5m, TotalClaimAmount = 30, TotalClaimAmountDistributor = 45,
+                ManufacturerStatus = WarrantyManufacturerClaimStatus.Exported, ManufacturerErrorMessage = "M",
                 WarrantyClaimLaborLines = [new() { PayCode = "1", OperationNumber = "OP", Hour = 1.5m, DistributorHour = 1.5m }],
             });
             host.Db.Add(new Entities.WarrantyLaborRate { Currency = "USD", LaborRate = 20, LaborRateDistributor = 30, EffectiveDate = new DateTime(2020, 1, 1) });

@@ -281,7 +281,10 @@
         <StringFilter Order="4" Property="x => x.WarrantyType" Operator="ShiftSoftware.ShiftBlazor.Enums.ODataOperator.Contains" Label="Warranty Type" lg="3" md="6" sm="12" xs="12" />
         <StringFilter Order="5" Property="x => x.SSCCampaignCode" Label="SSC Campaign Code" Operator="ShiftSoftware.ShiftBlazor.Enums.ODataOperator.Contains" lg="3" md="6" sm="12" xs="12" />
         <EnumFilter Order="6" Property="x => x.ClaimStatus" Label="Status" lg="3" md="6" sm="12" xs="12" />
-        <EnumFilter Order="7" Property="x => x.ManufacturerStatus" Label="Manufacturer Status" lg="3" md="6" sm="12" xs="12" />
+        @if (isDistributor)
+        {
+            <EnumFilter Order="7" Property="x => x.ManufacturerStatus" Label="Manufacturer Status" lg="3" md="6" sm="12" xs="12" />
+        }
 
         <DateTimeFilter Order="8" Property="x => x.RepairDate" Label="Repair Date" lg="6" md="6" sm="12" xs="12" />
 

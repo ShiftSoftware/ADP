@@ -124,18 +124,19 @@ public class WarrantyClaimsMapper : ShiftMapperBase
             .ForMember(d => d.ReferenceWarrantyClaimNumber, opt => opt.MapFrom(e => e.ReferenceWarrantyClaim!.ClaimNumber));
 
         // ── DEALER ───────────────────────────────────────────────────────────────────────────────
-        // THE SIX IGNORES BELOW ARE THE ONLY THING KEEPING DISTRIBUTOR-SIDE FIGURES OUT OF A DEALER'S RESPONSE.
+        // THE EIGHT IGNORES BELOW ARE THE ONLY THING KEEPING DISTRIBUTOR-SIDE FIGURES AND THE MANUFACTURER'S SIDE OUT
+        // OF A DEALER'S RESPONSE.
         //
         // DealerFinancialListDTO is declared `: DistributorFinancialListDTO { }` - an empty subclass - so on shape
-        // alone the two lists are the SAME DTO, and the entity carries a value for every one of these six columns.
+        // alone the two lists are the SAME DTO, and the entity carries a value for every one of these eight columns.
         // Drop an ignore and the endpoint still returns 200 with the same response shape and no diagnostic; the only
         // symptom is dealers receiving the distributor's margin figures. DealerFinancialController's gate is weaker
         // than a bare CanRead and DealerFinancialRepository applies no row scoping, so the map is the whole control.
         //
         // The dealer map is the distributor map (IncludeBase: every member configured above, inherited) minus exactly
-        // these six - blanking too much is as wrong as blanking too little. Guarded by DealerFinancialExposureTests,
-        // which projects one claim through both maps and asserts they differ by exactly these six members and the
-        // margin computed from one of them (DistributorMargin = TotalClaimAmountDistributor - TotalClaimAmount).
+        // these eight - blanking too much is as wrong as blanking too little. Guarded by DealerFinancialExposureTests,
+        // which projects one claim through both maps and asserts they differ by exactly these eight members and the
+        // two figures computed from them (DistributorMargin and RealizedGainsAndLosses).
         //
         // TotalClaimAmountDistributor must stay ignored: without it dealers are served the distributor's total
         // and margin.
@@ -146,7 +147,9 @@ public class WarrantyClaimsMapper : ShiftMapperBase
             .ForMember(d => d.LaborTotalAmountDistributor, opt => opt.Ignore())
             .ForMember(d => d.SubletTotalAmountDistributor, opt => opt.Ignore())
             .ForMember(d => d.PartsTotalAmountDistributor, opt => opt.Ignore())
-            .ForMember(d => d.TotalClaimAmountDistributor, opt => opt.Ignore());
+            .ForMember(d => d.TotalClaimAmountDistributor, opt => opt.Ignore())
+            .ForMember(d => d.ManufacturerStatus, opt => opt.Ignore())
+            .ForMember(d => d.ManufacturerSettledTotalClaimAmount, opt => opt.Ignore());
 
         // ── THE CLAIM LIST ───────────────────────────────────────────────────────────────────────
         CreateMap<WarrantyClaim, WarrantyClaimListDTO>()
