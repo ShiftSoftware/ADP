@@ -1,4 +1,4 @@
-import { Component, Element, Event, EventEmitter, Host, Method, Prop, State, Watch, h } from '@stencil/core';
+import { Component, Element, Event, EventEmitter, Host, Method, Prop, State, Watch, h, transformTag } from '@stencil/core';
 
 import type { LanguageKeys } from '~features/multi-lingual';
 import type { PickerChangeDetail } from '~lib/picker';
@@ -600,7 +600,7 @@ export class ShiftPopover {
   // Tab and Shift+Tab out of the panel are handled on the panel; here only focus that leaves for a non-popover element closes it.
   private onFocusIn = (event: FocusEvent) => {
     const path = event.composedPath();
-    if (this.within(path) || this.alsoInside(path) || path.some(node => (node as Element).tagName === 'SHIFT-POPOVER-PANEL')) return;
+    if (this.within(path) || this.alsoInside(path) || path.some(node => (node as Element).tagName === transformTag('shift-popover-panel').toUpperCase())) return;
 
     this.hide();
   };
