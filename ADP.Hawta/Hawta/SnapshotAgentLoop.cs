@@ -79,6 +79,12 @@ public sealed class SnapshotAgentOptions
     /// <summary>Published sets kept by retention — a recovery window, not a storage knob. See <see cref="SnapshotPublishOptions.KeepPublishes"/>.</summary>
     public int KeepPublishes { get; init; } = 3;
 
+    /// <summary>
+    /// Further published sets, each carrying some of the tables in a place of its own, for readers that must
+    /// not be given the whole estate. Empty by default. See <see cref="SnapshotScopedPublish"/>.
+    /// </summary>
+    public IReadOnlyList<SnapshotScopedPublish> ScopedPublishes { get; init; } = [];
+
     /// <summary>Drain bound: pump batches per table per cycle (a stuck-failing batch dead-letters after 5 attempts anyway).</summary>
     public int MaxPumpBatchesPerCycle { get; init; } = 100;
 
@@ -188,6 +194,12 @@ public sealed record SnapshotAgentCycle(
     /// is off, and when the flush failed (that is reported as a warning event instead).
     /// </summary>
     public SnapshotRunLogFlushResult? RunLog { get; init; }
+
+    /// <summary>
+    /// The scoped publishes this cycle ran, in configured order. One that had nothing to do is not listed:
+    /// its store was not touched.
+    /// </summary>
+    public IReadOnlyList<SnapshotAgentScopedPublishRun> ScopedPublishes { get; init; } = [];
 }
 
 /// <summary>
@@ -228,6 +240,10 @@ public sealed class SnapshotAgentLoop : IDisposable
     private SnapshotStore? store;
     private CosmosSnapshotReplicator? replicator;
 
+    // The scoped publishes whose store is known to match the write database: each published, or found nothing to
+    // publish, since its tables last changed. Empty at every start, so each runs once per process at least.
+    private readonly HashSet<string> scopedPublishesCurrent = new(StringComparer.OrdinalIgnoreCase);
+
     public SnapshotAgentLoop(SnapshotAgentOptions options, CosmosClient? cosmosClient)
     {
         if (options.MaxPumpBatchesPerCycle <= 0)
@@ -236,6 +252,7 @@ public sealed class SnapshotAgentLoop : IDisposable
                 "Max pump batches per cycle must be positive.");
 
         options.RunLog?.Validate();
+        ValidateScopedPublishes(options);
 
         this.options = options;
         this.cosmosClient = cosmosClient;
@@ -392,6 +409,7 @@ public sealed class SnapshotAgentLoop : IDisposable
         var ingestFetchedAhead = 0;
         var ingestPeakWidth = 0;
         SnapshotPublishResult? publish = null;
+        IReadOnlyList<SnapshotAgentScopedPublishRun> scopedPublishes = [];
 
         try
         {
@@ -576,6 +594,8 @@ public sealed class SnapshotAgentLoop : IDisposable
                         $"Published set carries empty table(s): {string.Join(", ", publish.TablesWithNoRows)} — " +
                         "consumers cannot distinguish an un-wired feed from a genuinely empty one.");
                 }
+
+                scopedPublishes = PublishScoped(publish, ownershipGuard, token);
             }
             else if (publishDue)
             {
@@ -597,6 +617,7 @@ public sealed class SnapshotAgentLoop : IDisposable
             {
                 CycleId = cycleId,
                 RunLog = runLog,
+                ScopedPublishes = scopedPublishes,
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -1005,6 +1026,152 @@ public sealed class SnapshotAgentLoop : IDisposable
             return false;
         }
     }
+
+    /// <summary>
+    /// Publishes each scoped set that needs it, after the main publish and under the same gate.
+    ///
+    /// <para><b>When one needs it.</b> When the main publish exported one of its tables: the main publisher
+    /// exports a table exactly when its rows changed, so that is the signal. And once per process, because what
+    /// its store holds is not known before it has been read. Every other cycle skips it without a storage call,
+    /// which matters: a publish lists its store and reads its newest manifest, and this runs at the main cadence
+    /// with the gate held.</para>
+    ///
+    /// <para><b>Failure is contained.</b> The main set is already committed when this runs, and a reader of a
+    /// scoped set must never be able to stop the estate. An error is an event and a <c>meta.PublishRuns</c> row
+    /// (the publisher writes it); the set is tried again at the next publish. Losing the gate is not contained:
+    /// that ends the cycle like anywhere else.</para>
+    /// </summary>
+    private IReadOnlyList<SnapshotAgentScopedPublishRun> PublishScoped(
+        SnapshotPublishResult main, Action? ownershipGuard, CancellationToken token)
+    {
+        if (options.ScopedPublishes.Count == 0)
+            return [];
+
+        var runs = new List<SnapshotAgentScopedPublishRun>();
+
+        foreach (var scoped in options.ScopedPublishes)
+        {
+            if (token.IsCancellationRequested)
+                break;
+
+            var itsTablesChanged = main.TablesExported.Any(exported =>
+                scoped.Tables.Contains(exported, StringComparer.OrdinalIgnoreCase));
+            if (!itsTablesChanged && scopedPublishesCurrent.Contains(scoped.SnapshotName))
+                continue;
+
+            scopedPublishesCurrent.Remove(scoped.SnapshotName);
+
+            // Another instance may be publishing here if the lease was lost mid-cycle.
+            ownershipGuard?.Invoke();
+
+            try
+            {
+                var tables = options.Registry.Tables
+                    .Where(table => scoped.Tables.Contains(table.Name, StringComparer.OrdinalIgnoreCase))
+                    .ToList();
+
+                var result = SnapshotPublisher.Publish(store!, new SnapshotPublishOptions
+                {
+                    PublishDirectory = scoped.PublishDirectory,
+                    Store = scoped.Store,
+                    SnapshotName = scoped.SnapshotName,
+                    Tables = tables,
+                    Sources = [.. options.Registry.Sources.Where(source =>
+                        scoped.Tables.Contains(source.Table.Name, StringComparer.OrdinalIgnoreCase))],
+                    SortColumns = options.SortColumns,
+                    KeepPublishes = scoped.KeepPublishes,
+                    ScopedToItsTables = true,
+                });
+
+                scopedPublishesCurrent.Add(scoped.SnapshotName);
+                runs.Add(new SnapshotAgentScopedPublishRun(scoped.SnapshotName, result, Error: null));
+
+                if (result.Status == SnapshotPublishStatus.Published)
+                    Emit(SnapshotAgentEventLevel.Info,
+                        $"Scoped publish '{scoped.SnapshotName}': published {result.ManifestFile} " +
+                        $"(exported: {string.Join(", ", result.TablesExported)}).");
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                runs.Add(new SnapshotAgentScopedPublishRun(scoped.SnapshotName, Publish: null, exception));
+                Emit(SnapshotAgentEventLevel.Error,
+                    $"Scoped publish '{scoped.SnapshotName}' failed and is tried again at the next publish: " +
+                    $"{exception.Message} The main published set and this cycle are not affected.",
+                    exception: exception);
+            }
+        }
+
+        return runs;
+    }
+
+    /// <summary>
+    /// Refuses, at construction, every scoped publish that could not work or could damage another set. Each of
+    /// these would otherwise show up as an error at every publish, or as files deleted by another set's retention.
+    /// </summary>
+    private static void ValidateScopedPublishes(SnapshotAgentOptions options)
+    {
+        if (options.ScopedPublishes.Count == 0)
+            return;
+
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { options.SnapshotName };
+        var locations = new List<(string Name, string Root)> { ("the main set", RootOf(options.PublishStore, options.PublishDirectory)) };
+        var registered = options.Registry.Tables.Select(table => table.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var scoped in options.ScopedPublishes)
+        {
+            if (string.IsNullOrWhiteSpace(scoped.SnapshotName) || !names.Add(scoped.SnapshotName))
+                throw new SnapshotScopedPublishConfigurationException(
+                    $"Scoped publish '{scoped.SnapshotName}': its name must be set and differ from the main set's and " +
+                    "from every other scoped publish's. The run records tell the sets apart by name.");
+
+            if (scoped.Tables.Count == 0)
+                throw new SnapshotScopedPublishConfigurationException($"Scoped publish '{scoped.SnapshotName}' names no table.");
+
+            var repeated = scoped.Tables.GroupBy(table => table, StringComparer.OrdinalIgnoreCase)
+                .Where(group => group.Count() > 1).Select(group => group.Key).ToList();
+            if (repeated.Count > 0)
+                throw new SnapshotScopedPublishConfigurationException(
+                    $"Scoped publish '{scoped.SnapshotName}' names table(s) more than once: {string.Join(", ", repeated)}.");
+
+            var unknown = scoped.Tables.Where(table => !registered.Contains(table)).ToList();
+            if (unknown.Count > 0)
+                throw new SnapshotScopedPublishConfigurationException(
+                    $"Scoped publish '{scoped.SnapshotName}' names table(s) the registry does not have: {string.Join(", ", unknown)}.");
+
+            var deferrable = scoped.Tables.Where(options.Registry.IsTableDeferredCapable).ToList();
+            if (deferrable.Count > 0)
+                throw new SnapshotScopedPublishConfigurationException(
+                    $"Scoped publish '{scoped.SnapshotName}' cannot carry table(s) that can be Deferred: " +
+                    $"{string.Join(", ", deferrable)}. Their rows may exist only in the main published copy, and a " +
+                    "scoped publish exports from the write database.");
+
+            var root = RootOf(scoped.Store, scoped.PublishDirectory);
+            foreach (var (otherName, otherRoot) in locations)
+            {
+                if (LocationsOverlap(root, otherRoot))
+                    throw new SnapshotScopedPublishConfigurationException(
+                        $"Scoped publish '{scoped.SnapshotName}' is published at '{root}', which is the same place as, " +
+                        $"or inside, or around the place of {otherName} ('{otherRoot}'). A publisher owns its place " +
+                        "exclusively: its retention deletes every parquet file there that its own manifests do not name.");
+            }
+
+            locations.Add(($"scoped publish '{scoped.SnapshotName}'", root));
+        }
+    }
+
+    private static string RootOf(PublishStore? publishStore, string publishDirectory)
+    {
+        var root = publishStore?.Root ?? publishDirectory;
+        if (!PublishPath.IsRemote(root))
+            root = Path.GetFullPath(root);
+
+        return root.Replace('\\', '/').TrimEnd('/');
+    }
+
+    private static bool LocationsOverlap(string first, string second) =>
+        first.Equals(second, StringComparison.OrdinalIgnoreCase)
+        || first.StartsWith(second + "/", StringComparison.OrdinalIgnoreCase)
+        || second.StartsWith(first + "/", StringComparison.OrdinalIgnoreCase);
 
     private void Emit(SnapshotAgentEventLevel level, string message, string? sourceKey = null, Exception? exception = null)
     {
