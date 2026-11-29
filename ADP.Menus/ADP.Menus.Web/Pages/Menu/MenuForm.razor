@@ -98,13 +98,13 @@
                                                Size="Size.Small"
                                                Disabled="@(!CanManageVariants)"
                                                OnClick="@(async () => await CopyVariant(variant))"
-                                               Title="Copy variant" />
+                                               title="Copy variant" />
                                 <MudIconButton Icon="@Icons.Material.Filled.Delete"
                                                Size="Size.Small"
                                                Color="Color.Error"
                                                Disabled="@IsDeleteDisabled(variant)"
                                                OnClick="@(async () => await DeleteVariant(variant))"
-                                               Title="Delete variant" />
+                                               title="Delete variant" />
                             }
                         </div>
                     </div>
@@ -114,7 +114,7 @@
 
             <MudIconButton Icon="@Icons.Material.Filled.Add"
                            Color="Color.Primary"
-                           Title="New Variant"
+                           title="New Variant"
                            Disabled="!CanManageVariants"
                            OnClick="CreateVariant"
                            Class="variant-bar-add-btn" />
@@ -128,7 +128,7 @@
             }
             else
             {
-                <MudTabs ApplyEffectsToContainer="true" PanelClass="pa-4 mt-2">
+                <MudTabs ApplyEffectsToContainer="true" TabPanelsClass="pa-4 mt-2">
                             <MudTabPanel Text="Parts">
                                 <div class="parts-toolbar">
                                     <MudCheckBoxExtended Label="Has Standalone Items"
@@ -137,7 +137,7 @@
                                     @if (ShowCountryUi)
                                     {
                                         <MudToggleGroup T="long" Value="selectedPartPriceCountryID" ValueChanged="OnSelectedPartPriceCountryChanged"
-                                                        Style="margin-left:auto;" Color="Color.Primary" Rounded="true" CheckMark Dense>
+                                                        Style="margin-left:auto;" Color="Color.Primary" Class="rounded-pill" CheckMark Size="Size.Small">
                                             @foreach (var country in countries)
                                             {
                                                 <MudToggleItem Value="country.Id"
