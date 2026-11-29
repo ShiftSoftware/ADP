@@ -1,4 +1,4 @@
-import { Component, Prop, Watch } from '@stencil/core';
+import { Component, Prop, Watch, transformTag } from '@stencil/core';
 
 @Component({
   shadow: false,
@@ -31,7 +31,7 @@ export class ShiftPortal {
   async componentWillLoad() {
     if (!this.tag) return;
 
-    this.portaledElement = document.createElement(this.tag);
+    this.portaledElement = document.createElement(transformTag(this.tag));
     document.body.appendChild(this.portaledElement);
     await this.setComponentsParams();
   }
