@@ -7,11 +7,13 @@ export type VehicleSpecificationDTO = {
     class: string;
     bodyType: string;
     engine: string;
+    engineCode: string;
     cylinders: string;
     lightHeavyType: string;
     doors: string;
     fuel: string;
     transmission: string;
+    transmissionCode: string;
     side: string;
     engineType: string;
     tankCap: string;

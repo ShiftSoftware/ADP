@@ -40,6 +40,12 @@ public abstract class VehicleReport
     /// </summary>
     public Func<CompanyDataAggregateModel, bool> ServesVehicleWithoutEntry { get; }
 
+    /// <summary>
+    /// The same report evaluated with another request: a host that asks for more than the default (a response field
+    /// that is off unless requested, say) passes one request to every report it runs, so they still share one evaluation.
+    /// </summary>
+    public abstract VehicleReport With(VehicleLookupRequestOptions request);
+
     internal abstract Writer OpenWriter(string partialPath, string finalPath);
 
     internal abstract class Writer
@@ -73,6 +79,9 @@ public sealed class VehicleReport<TModel> : VehicleReport
     /// the same row builders the per-VIN report service uses.
     /// </summary>
     public Func<string, VehicleLookupDTO, LookupOptions, IEnumerable<TModel>> Rows { get; }
+
+    public override VehicleReport With(VehicleLookupRequestOptions request) =>
+        new VehicleReport<TModel>(Name, RelativePath, request, Rows, ServesVehicleWithoutEntry);
 
     internal override Writer OpenWriter(string partialPath, string finalPath) => new TypedWriter(this, partialPath, finalPath);
 

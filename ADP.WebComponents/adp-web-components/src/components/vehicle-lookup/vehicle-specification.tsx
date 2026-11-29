@@ -9,12 +9,14 @@ import specificationSchema from '~locales/vehicleLookup/specification/type';
 
 import {
   DetailGroup,
+  ManufacturerRecordView,
   SpecificationRecord,
   VehicleSpecificationPanel,
   decodedValues,
   detailGroups,
   hasRecords,
   identityCells,
+  manufacturerRecordView,
   specificationVerdict,
 } from './components/VehicleSpecificationPanel';
 
@@ -33,8 +35,8 @@ const DEFAULT_SETTLE_MS = 480;
  *
  * It reads the sub-objects in `SpecificationRecord` and no others. Two facts decide what it may
  * say: `isAuthorized === false` means the distributor has no record, so every value stays blank
- * except what the API marks as read from the VIN; and an *empty* record is not a record, so
- * `hasRecords` counts values rather than objects.
+ * except what the API marks as read from the VIN or as the manufacturer's record; and an *empty*
+ * record is not a record, so `hasRecords` counts values rather than objects.
  */
 @Component({
   shadow: true,
@@ -134,6 +136,7 @@ export class VehicleSpecification implements MultiLingual, VehicleInfoLayoutInte
     // The panel is back to no vehicle, so it is back to its default. It resets while the details
     // block is shut, so nothing on screen moves for it and the next vehicle arrives expanded.
     this.detailsOpen = true;
+    this.recordOpen = undefined;
   }
 
   @Watch('isLoading')
@@ -227,7 +230,7 @@ export class VehicleSpecification implements MultiLingual, VehicleInfoLayoutInte
   private groups(): DetailGroup[] {
     const record = this.record();
     const readable = !!record?.vin && !this.isError && record.isAuthorized !== false;
-    return detailGroups(record, this.locale, readable);
+    return detailGroups(record, this.locale, readable, decodedValues(record, this.isError));
   }
 
   private retainDetails(groups: DetailGroup[]) {
@@ -242,6 +245,49 @@ export class VehicleSpecification implements MultiLingual, VehicleInfoLayoutInte
       this.retainTimer = setTimeout(() => {
         this.retainTimer = undefined;
         this.retainedGroups = [];
+        forceUpdate(this);
+      }, this.settleMs());
+    }
+  }
+
+  // #endregion
+
+  // #region The manufacturer's record
+
+  /**
+   * The reader's choice, kept like `detailsOpen`. Unset, the block follows the vehicle: shut on one
+   * the distributor has on record, open on one it has not, where the record is all there is to read.
+   */
+  @State() recordOpen?: boolean;
+
+  private recordIsOpen(): boolean {
+    return this.recordOpen ?? this.vehicleLookup?.isAuthorized === false;
+  }
+
+  private toggleRecord = () => {
+    this.recordOpen = !this.recordIsOpen();
+  };
+
+  private manufacturerRecord(): ManufacturerRecordView | undefined {
+    return manufacturerRecordView(this.record(), this.locale, this.locale.sharedLocales.lang, this.isError);
+  }
+
+  /** Kept while the block is shut, for the reason `retainedGroups` is. */
+  private retainedRecord?: ManufacturerRecordView;
+  private recordRetainTimer?: ReturnType<typeof setTimeout>;
+
+  private retainRecord(view?: ManufacturerRecordView) {
+    if (view) {
+      this.retainedRecord = view;
+      clearTimeout(this.recordRetainTimer);
+      this.recordRetainTimer = undefined;
+      return;
+    }
+
+    if (this.retainedRecord && !this.recordRetainTimer) {
+      this.recordRetainTimer = setTimeout(() => {
+        this.recordRetainTimer = undefined;
+        this.retainedRecord = undefined;
         forceUpdate(this);
       }, this.settleMs());
     }
@@ -272,7 +318,9 @@ export class VehicleSpecification implements MultiLingual, VehicleInfoLayoutInte
   private signature(): string {
     const record = this.record();
     const readable = !!record?.vin && !this.isError && record.isAuthorized !== false;
-    const cells = identityCells(record, this.locale, this.locale.sharedLocales.lang, readable, decodedValues(record, this.isError));
+    const decoded = decodedValues(record, this.isError);
+    const cells = identityCells(record, this.locale, this.locale.sharedLocales.lang, readable, decoded);
+    const manufacturer = this.manufacturerRecord();
 
     return [
       this.isLoading || this.leaving,
@@ -286,6 +334,10 @@ export class VehicleSpecification implements MultiLingual, VehicleInfoLayoutInte
       this.groups()
         .map(group => `${group.key}:${group.cells.map(cell => cell.key).join('+')}`)
         .join(','),
+      // The record's block and the notice above the grid open, shut and fill like the details do.
+      !!decoded?.manufacturer,
+      this.recordIsOpen(),
+      manufacturer ? `${manufacturer.cells.map(cell => cell.key).join('+')}:${manufacturer.options.length}:${manufacturer.flags.length}` : '',
     ].join('|');
   }
 
@@ -312,6 +364,7 @@ export class VehicleSpecification implements MultiLingual, VehicleInfoLayoutInte
 
   disconnectedCallback() {
     clearTimeout(this.retainTimer);
+    clearTimeout(this.recordRetainTimer);
     this.resizeSettle.dispose();
     this.heightAnnouncer?.dispose();
   }
@@ -333,6 +386,7 @@ export class VehicleSpecification implements MultiLingual, VehicleInfoLayoutInte
       vehicleVariantInfo: dto.vehicleVariantInfo,
       vehicleSpecification: dto.vehicleSpecification,
       vinDecode: dto.vinDecode,
+      manufacturerRecord: dto.manufacturerRecord,
     };
   }
 
@@ -348,6 +402,8 @@ export class VehicleSpecification implements MultiLingual, VehicleInfoLayoutInte
     const busy = this.isLoading || this.leaving;
     const groups = this.groups();
     this.retainDetails(groups);
+    const manufacturerRecord = this.manufacturerRecord();
+    this.retainRecord(manufacturerRecord);
 
     return (
       <Host translate="no">
@@ -371,6 +427,10 @@ export class VehicleSpecification implements MultiLingual, VehicleInfoLayoutInte
             retainedGroups={this.retainedGroups}
             detailsOpen={this.detailsOpen}
             onToggleDetails={this.toggleDetails}
+            manufacturerRecord={manufacturerRecord}
+            retainedRecord={this.retainedRecord}
+            recordOpen={this.recordIsOpen()}
+            onToggleRecord={this.toggleRecord}
           />
         </VehicleInfoLayout>
       </Host>

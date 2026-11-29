@@ -151,6 +151,55 @@
 }
 
 /* ---------------------------------------------------------------------------------------------
+   The notice for a VIN the distributor has no record of but the manufacturer has. The sentence
+   the pill is short for, in the pill's red. Its row is a .collapsible, so the grid below slides
+   with it; the band is ruled on top only, because the strip under it rules its own top edge.
+   ------------------------------------------------------------------------------------------- */
+
+.spec-record-notice-band {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+  padding: 8px 20px;
+  color: var(--red-dark);
+  background: var(--red-tint);
+  box-shadow: inset 0 1px 0 rgba(180, 35, 24, 0.22);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.3;
+  transition:
+    background-color var(--settle) ease,
+    box-shadow var(--settle) ease;
+}
+
+.spec-record-notice-icon {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+}
+
+.spec-record-notice-band > span,
+.spec-record-notice-icon {
+  transition: opacity var(--settle) ease;
+}
+
+/* In flight the band says nothing about the next vehicle, and a row on its way shut is not handed
+   its words back as it goes. */
+.loading .spec-record-notice-band,
+.spec-record-notice[data-open='false'] .spec-record-notice-band {
+  background: #dcdfe4;
+  box-shadow: inset 0 1px 0 rgba(95, 108, 120, 0.42);
+}
+
+.loading .spec-record-notice-band > span,
+.loading .spec-record-notice-icon,
+.spec-record-notice[data-open='false'] .spec-record-notice-band > span,
+.spec-record-notice[data-open='false'] .spec-record-notice-icon {
+  opacity: 0;
+}
+
+/* ---------------------------------------------------------------------------------------------
    Lead strip: one band, three layers
    ------------------------------------------------------------------------------------------- */
 
@@ -211,6 +260,12 @@
   letter-spacing: 0.06em;
   line-height: 1.2;
   text-transform: uppercase;
+}
+
+/* The model year slot is titled "production year" when that is the year it holds. Its two titles
+   share the label's box (.layer-stack) and cross-fade. */
+.spec-cell-label.layer-stack {
+  display: grid;
 }
 
 /* The cover is the cell's width in every state, so the in-flight shape is one rectangle per slot
@@ -287,7 +342,10 @@
    wrapped word stranded underneath it, while the code it belongs to sat at the far end. `isolate`
    makes the cell mirror as a block instead, so the chip keeps leading its code in every direction
    (found in the ar render, 2026-09-22). */
-.spec-colour {
+/* An engine or transmission code with the catalogue's text beside it is the same pair: a code and
+   the words for it, as one directional unit. */
+.spec-colour,
+.spec-coded {
   unicode-bidi: isolate;
 }
 
@@ -297,15 +355,33 @@
   letter-spacing: 0.01em;
 }
 
-.spec-colour-name {
+.spec-colour-name,
+.spec-coded-description {
   color: var(--ink);
   font-weight: 500;
   letter-spacing: 0;
 }
 
-.spec-colour-separator {
+.spec-colour-separator,
+.spec-coded-separator {
   color: var(--muted);
   font-weight: 500;
+}
+
+/* A value the response filled from the manufacturer's record. A ring, so it cannot be read as the
+   middle dot between a code and its name, and grey, because where a value came from is not a
+   verdict. The same ring leads the record's own row below, which is its key. */
+.spec-source-mark {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--muted);
+}
+
+.spec-value-content .spec-source-mark {
+  margin-inline-start: 6px;
+  vertical-align: 1px;
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -317,14 +393,18 @@
 /* A recessed band, not an inset panel: no radius and no shadow, because there is one card. Ruled
    top only — the card's own border is its bottom edge, and a ring on a band that runs edge to edge
    would leave two stray vertical ticks against the card's sides. */
-.spec-details {
+/* The manufacturer's record (.spec-record-*) is a second band of the same recipe under this one:
+   its row, caption and trigger share these rules, and its own are after the groups below. */
+.spec-details,
+.spec-record {
   background: var(--paper-soft);
   box-shadow: inset 0 1px 0 var(--line);
 }
 
 /* 10 keeps the 30px trigger clear of the rule above it. */
 /* A button, so it carries no UA chrome of its own and spans the block: the row IS the control. */
-.spec-details-summary {
+.spec-details-summary,
+.spec-record-summary {
   display: flex;
   width: 100%;
   flex-wrap: wrap;
@@ -342,7 +422,9 @@
 
 /* The round mark reads the row's states rather than its own -- it is a span now. */
 .spec-details-summary:hover .spec-details-button,
-.spec-details-summary[aria-expanded='true'] .spec-details-button {
+.spec-details-summary[aria-expanded='true'] .spec-details-button,
+.spec-record-summary:hover .spec-record-button,
+.spec-record-summary[aria-expanded='true'] .spec-record-button {
   color: #ffffff;
   background: var(--blue);
   border-color: var(--blue-dark);
@@ -350,16 +432,19 @@
 
 /* The ring goes on the mark, not round the whole band: a 2px outline on a full-width row reads as
    the block being selected rather than as a control being focused. */
-.spec-details-summary:focus-visible {
+.spec-details-summary:focus-visible,
+.spec-record-summary:focus-visible {
   outline: none;
 }
 
-.spec-details-summary:focus-visible .spec-details-button {
+.spec-details-summary:focus-visible .spec-details-button,
+.spec-record-summary:focus-visible .spec-record-button {
   outline: 2px solid var(--blue);
   outline-offset: 2px;
 }
 
-.spec-details-caption {
+.spec-details-caption,
+.spec-record-caption {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -367,7 +452,8 @@
   align-items: baseline;
 }
 
-.spec-details-names {
+.spec-details-names,
+.spec-record-title {
   color: var(--ink);
   font-size: 11px;
   font-weight: 760;
@@ -376,7 +462,8 @@
   text-transform: uppercase;
 }
 
-.spec-details-count {
+.spec-details-count,
+.spec-record-origin {
   color: var(--date-ink);
   font-size: 12px;
   font-weight: 600;
@@ -387,7 +474,8 @@
 /* The language's outlined round trigger: .ssc-trace-button's geometry, colours, states, transitions
    and focus ring verbatim (vehicle-ssc.css). A control, not a chip, so it never stretches — it
    stays a 30px circle at every width and takes the trailing edge when the caption wraps above it. */
-.spec-details-button {
+.spec-details-button,
+.spec-record-button {
   position: relative;
   display: inline-flex;
   flex: 0 0 auto;
@@ -410,14 +498,16 @@
 /* A chevron, not the family's question mark: `question` means "why this status?" here, and a second
    meaning on the same mark would blur a glyph the reader has learned. It turns on --settle, the
    same clock as the region it controls. */
-.spec-details-chevron {
+.spec-details-chevron,
+.spec-record-chevron {
   display: block;
   width: 18px;
   height: 18px;
   transition: transform var(--settle) ease;
 }
 
-.spec-details-summary[aria-expanded='true'] .spec-details-chevron {
+.spec-details-summary[aria-expanded='true'] .spec-details-chevron,
+.spec-record-summary[aria-expanded='true'] .spec-record-chevron {
   transform: rotate(180deg);
 }
 
@@ -460,6 +550,77 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(max(160px, (100% - (var(--spec-columns) - 1) * 12px) / var(--spec-columns)), 1fr));
   gap: 8px 12px;
+}
+
+/* ---------------------------------------------------------------------------------------------
+   The manufacturer's record: the band, row and groups are the details block's; these are its own.
+   ------------------------------------------------------------------------------------------- */
+
+.spec-record-title .spec-source-mark {
+  margin-inline-end: 6px;
+}
+
+/* The options are the manufacturer's own names and texts, as many as it sent: a list read down,
+   two abreast where there is room, each row ruled so a name stays with its value. Both halves are
+   the vehicle's, so both are covered in flight. */
+.spec-record-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(max(260px, (100% - 24px) / 2), 1fr));
+  gap: 0 24px;
+  margin: 0;
+}
+
+.spec-record-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+  padding: 6px 0;
+  box-shadow: inset 0 -1px 0 var(--line-soft);
+}
+
+.spec-record-option-name {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.spec-record-option-value {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+/* An option with no value is a flag: its name is the whole fact, so it is a chip, not a row. Ringed
+   with a shadow, not a border, which the cover strips in flight. */
+.spec-record-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.spec-record-options + .spec-record-flags {
+  margin-top: 12px;
+}
+
+.spec-record-flag {
+  padding: 3px 10px;
+  color: var(--ink);
+  background: var(--paper);
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -509,7 +670,12 @@
     padding: 12px 14px 14px;
   }
 
-  .spec-details-summary {
+  .spec-record-notice-band {
+    padding: 8px 14px;
+  }
+
+  .spec-details-summary,
+  .spec-record-summary {
     padding: 10px 14px;
   }
 

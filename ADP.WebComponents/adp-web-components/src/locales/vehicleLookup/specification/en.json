@@ -30,5 +30,15 @@
   "expandDetails": "Show the details",
   "collapseDetails": "Hide the details",
   "unauthorizedNotice": "This vehicle is not in the distributor's records, so its specification cannot be shown.",
-  "decodedFromVin": "Decoded from VIN"
+  "decodedFromVin": "Decoded from VIN",
+  "productionYear": "Production year",
+  "catalogCode": "Catalogue code",
+  "engineCode": "Engine code",
+  "transmissionCode": "Transmission code",
+  "interiorTrimCode": "Interior trim code",
+  "manufacturerRecord": "Manufacturer's record",
+  "greyImportUnauthorized": "Grey import (Unauthorized)",
+  "manufacturerRecordNotice": "Grey import (Unauthorized): this vehicle is not in the distributor's records. What is shown here is the manufacturer's record of the VIN.",
+  "recordRead": "read:",
+  "recordOptions": "Options"
 }

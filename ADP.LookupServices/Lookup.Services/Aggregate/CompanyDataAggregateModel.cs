@@ -56,4 +56,9 @@ public class CompanyDataAggregateModel
     public List<VehicleAccessoryModel> Accessories { get; set; } = new();
     /// <summary>Extended warranty records for this VIN.</summary>
     public List<ExtendedWarrantyModel> ExtendedWarrantyEntries { get; set; } = new();
+    /// <summary>
+    /// What the manufacturer says about this VIN — see <see cref="ManufacturerVehicleRecordModel"/>. The
+    /// authorization never reads it.
+    /// </summary>
+    public List<ManufacturerVehicleRecordModel> ManufacturerRecords { get; set; } = new();
 }

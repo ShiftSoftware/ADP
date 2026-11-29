@@ -335,6 +335,16 @@ public static class VehicleReportRows
             VinDecodeKatashiki = lookup?.VinDecode?.Katashiki ?? string.Empty,
             VinDecodeModelDescription = lookup?.VinDecode?.ModelDescription ?? string.Empty,
             VinDecodeModelYear = lookup?.VinDecode?.ModelYear,
+
+            ManufacturerRecordKatashiki = lookup?.ManufacturerRecord?.Katashiki ?? string.Empty,
+            ManufacturerRecordModelDescription = lookup?.ManufacturerRecord?.ModelDescription ?? string.Empty,
+            ManufacturerRecordProductionDate = lookup?.ManufacturerRecord?.ProductionDate,
+            ManufacturerRecordEngineCode = lookup?.ManufacturerRecord?.EngineCode ?? string.Empty,
+            ManufacturerRecordTransmissionCode = lookup?.ManufacturerRecord?.TransmissionCode ?? string.Empty,
+            ManufacturerRecordExteriorColorCode = lookup?.ManufacturerRecord?.ExteriorColor?.Code ?? string.Empty,
+            ManufacturerRecordInteriorColorCode = lookup?.ManufacturerRecord?.InteriorColor?.Code ?? string.Empty,
+            ManufacturerRecordSource = lookup?.ManufacturerRecord?.Source ?? string.Empty,
+            ManufacturerRecordUsedFor = string.Join(",", lookup?.ManufacturerRecord?.UsedFor ?? new List<string>()),
         };
     }
 

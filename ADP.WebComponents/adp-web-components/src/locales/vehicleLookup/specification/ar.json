@@ -30,5 +30,15 @@
   "expandDetails": "عرض التفاصيل",
   "collapseDetails": "إخفاء التفاصيل",
   "unauthorizedNotice": "هذه المركبة غير مسجّلة في سجلات الموزّع، لذا لا يمكن عرض مواصفاتها.",
-  "decodedFromVin": "مستخرج من رقم الشاصي"
+  "decodedFromVin": "مستخرج من رقم الشاصي",
+  "productionYear": "سنة الإنتاج",
+  "catalogCode": "رمز الكتالوج",
+  "engineCode": "رمز المحرك",
+  "transmissionCode": "رمز ناقل الحركة",
+  "interiorTrimCode": "رمز الكسوة الداخلية",
+  "manufacturerRecord": "سجل الشركة المصنّعة",
+  "greyImportUnauthorized": "استيراد رمادي (غير معتمد)",
+  "manufacturerRecordNotice": "استيراد رمادي (غير معتمد): هذه المركبة غير مسجّلة في سجلات الموزّع. المعروض هنا هو سجل الشركة المصنّعة لرقم الشاصي هذا.",
+  "recordRead": "تاريخ القراءة:",
+  "recordOptions": "الخيارات"
 }

@@ -14,11 +14,13 @@ Contains the technical specifications for a vehicle — model details, body, eng
 | Class <div><strong>``string``</strong></div> | The vehicle class (e.g., Sedan, SUV, Truck). |
 | BodyType <div><strong>``string``</strong></div> | The body type (e.g., Hatchback, Coupe, Wagon). |
 | Engine <div><strong>``string``</strong></div> | The engine description (e.g., displacement, configuration). |
+| EngineCode <div><strong>``string``</strong></div> | The vehicle's own engine code, from its manufacturer record. Null unless the host's `ManufacturerRecordOptions.PowertrainCodes` takes it. |
 | Cylinders <div><strong>``string``</strong></div> | The number of cylinders in the engine. |
 | LightHeavyType <div><strong>``string``</strong></div> | Whether this is a light or heavy vehicle type. |
 | Doors <div><strong>``string``</strong></div> | The number of doors. |
 | Fuel <div><strong>``string``</strong></div> | The fuel type (e.g., Gasoline, Diesel, Hybrid, Electric). |
 | Transmission <div><strong>``string``</strong></div> | The transmission type (e.g., Automatic, Manual, CVT). |
+| TransmissionCode <div><strong>``string``</strong></div> | The vehicle's own transmission code, from its manufacturer record. Null unless the host's `ManufacturerRecordOptions.PowertrainCodes` takes it. |
 | Side <div><strong>``string``</strong></div> | The steering/driving side (e.g., Left-Hand Drive, Right-Hand Drive). |
 | EngineType <div><strong>``string``</strong></div> | The engine type classification. |
 | TankCap <div><strong>``string``</strong></div> | The fuel tank capacity. |

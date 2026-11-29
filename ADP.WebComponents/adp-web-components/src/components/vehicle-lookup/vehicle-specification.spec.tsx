@@ -1065,3 +1065,153 @@ describe('vehicle-specification — the barrier', () => {
     expect(said.split('\n').length).toBeGreaterThan(50);
   });
 });
+
+describe('vehicle-specification — the manufacturer’s record', () => {
+  const manufacturerRecord = {
+    source: 'Manufacturer catalogue',
+    recordedAt: '2026-05-12T00:00:00',
+    katashiki: 'ABC100L-DEFGHJ',
+    catalogCode: 'CAT-100',
+    modelDescription: 'SAMPLE FAMILY',
+    productionDate: '2023-05-01T00:00:00',
+    engineCode: 'E20A',
+    transmissionCode: 'T8A',
+    exteriorColor: { code: 'X11', description: 'Sample White' },
+    interiorColor: { code: 'Y22', description: 'Sample Black' },
+    interiorTrimCode: 'TR22',
+    options: [
+      { name: 'SEAT MATERIAL', value: 'FABRIC' },
+      { name: 'SUNROOF', value: '' },
+      { name: 'DESTINATION', value: 'GENERAL' },
+      { name: 'TOW HOOK', value: '' },
+    ],
+    usedFor: [],
+  };
+
+  const block = (page: Awaited<ReturnType<typeof newPage>>) => shadow(page).querySelector('.spec-record');
+  const region = (page: Awaited<ReturnType<typeof newPage>>) => shadow(page).querySelector('#spec-record-region');
+  const texts = (page: Awaited<ReturnType<typeof newPage>>, selector: string) => Array.from(shadow(page).querySelectorAll(selector)).map(element => element.textContent?.trim());
+
+  it('changes nothing for a response without one', async () => {
+    const page = await newPage();
+
+    await owner(page).fetchVin({
+      vin: 'ZZ9MFRREC00000001',
+      isAuthorized: true,
+      identifiers: { vin: 'ZZ9MFRREC00000001', katashiki: 'REC100', color: 'X11' },
+      vehicleSpecification: { modelDescription: 'Record Model', engine: '2.0L', transmission: 'Automatic', exteriorColor: 'Sample White' },
+    } as any);
+    await page.waitForChanges();
+
+    // Both new rows are shut and hold nothing, and no value carries a mark.
+    expect(block(page)?.getAttribute('data-open')).toBe('false');
+    expect(block(page)?.getAttribute('data-empty')).toBe('true');
+    expect(block(page)?.getAttribute('aria-hidden')).toBe('true');
+    expect(region(page)?.querySelectorAll('.spec-group')).toHaveLength(0);
+    expect(shadow(page).querySelector('.spec-record-notice')?.getAttribute('data-open')).toBe('false');
+    expect(shadow(page).querySelectorAll('.spec-value .spec-source-mark')).toHaveLength(0);
+
+    // The panel above them reads as it always has.
+    expect(shadow(page).querySelector('.lookup-card')?.getAttribute('data-verdict')).toBe('positive');
+    expect(shadow(page).querySelector('.lookup-summary .status-badge')).toBeNull();
+    expect(identityValues(page)).toEqual(['—', '—', 'REC100', '—', '—', '—', 'X11 · Sample White', '—']);
+    expect(texts(page, '.spec-identity .spec-cell-label .layer[data-active="true"]')).toEqual(['Model year']);
+    expect(shadow(page).querySelector('#spec-details-region .spec-cell[data-label="Engine"] .spec-value')?.getAttribute('data-role')).toBe('word');
+    expect(texts(page, '#spec-details-region .spec-value')).toEqual(['2.0L', 'Automatic']);
+    expect(shadow(page).querySelectorAll('.spec-coded')).toHaveLength(0);
+  });
+
+  it('marks what it filled on a recorded vehicle and keeps its own block shut until asked', async () => {
+    const page = await newPage();
+
+    await owner(page).fetchVin({
+      vin: 'ZZ9MFRREC00000002',
+      isAuthorized: true,
+      identifiers: { vin: 'ZZ9MFRREC00000002', katashiki: 'REC100', color: 'X11' },
+      vehicleSpecification: { modelDescription: 'Record Model', engine: '2.0L', engineCode: 'E20A', transmission: 'Automatic', exteriorColor: 'Sample White' },
+      manufacturerRecord: { ...manufacturerRecord, usedFor: ['exteriorColor', 'engineCode'] },
+    } as any);
+    await page.waitForChanges();
+
+    // Still the distributor's vehicle: green, no pill, no notice, its own katashiki.
+    expect(shadow(page).querySelector('.lookup-card')?.getAttribute('data-verdict')).toBe('positive');
+    expect(shadow(page).querySelector('.lookup-summary .status-badge')).toBeNull();
+    expect(shadow(page).querySelector('.spec-record-notice')?.getAttribute('data-open')).toBe('false');
+    expect(text(page, '.spec-identity .spec-cell[data-label="Katashiki"] .spec-value')).toBe('REC100');
+
+    // Only the cells named in usedFor carry the mark, and it names the source.
+    expect(shadow(page).querySelectorAll('.spec-identity .spec-source-mark')).toHaveLength(1);
+    expect(colourCell(page)?.querySelector('.spec-source-mark')?.getAttribute('title')).toContain('Manufacturer catalogue');
+    expect(colourValue(page)).toBe('X11 · Sample White');
+
+    // The vehicle's own code leads and the catalogue's text describes it; no code, no change.
+    const engine = shadow(page).querySelector('#spec-details-region .spec-cell[data-label="Engine"]');
+    expect(engine?.querySelector('.spec-value-text')?.textContent).toBe('E20A');
+    expect(engine?.querySelector('.spec-coded-description')?.textContent).toBe('2.0L');
+    expect(engine?.querySelector('.spec-source-mark')).not.toBeNull();
+    const transmission = shadow(page).querySelector('#spec-details-region .spec-cell[data-label="Transmission"]');
+    expect(transmission?.querySelector('.spec-value')?.textContent?.trim()).toBe('Automatic');
+    expect(transmission?.querySelector('.spec-source-mark')).toBeNull();
+
+    // The block is there, named and sourced, and shut.
+    const row = shadow(page).querySelector('.spec-record-summary') as HTMLButtonElement;
+    expect(block(page)?.getAttribute('data-open')).toBe('true');
+    expect(text(page, '.spec-record-title')).toBe(specificationLocale.manufacturerRecord);
+    expect(text(page, '.spec-record-origin')).toContain('Manufacturer catalogue');
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+    expect(region(page)?.getAttribute('data-open')).toBe('false');
+
+    row.click();
+    await page.waitForChanges();
+    expect(row.getAttribute('aria-expanded')).toBe('true');
+    expect(region(page)?.getAttribute('data-open')).toBe('true');
+
+    // Empty fields are skipped; options keep the order they came in, flags as chips.
+    expect(text(page, '#spec-record-region .spec-cell[data-label="Katashiki"] .spec-value')).toBe('ABC100L-DEFGHJ');
+    expect(region(page)?.querySelectorAll('.spec-cell')).toHaveLength(9);
+    expect(texts(page, '.spec-record-option-name')).toEqual(['SEAT MATERIAL', 'DESTINATION']);
+    expect(texts(page, '.spec-record-option-value')).toEqual(['FABRIC', 'GENERAL']);
+    expect(texts(page, '.spec-record-flag')).toEqual(['SUNROOF', 'TOW HOOK']);
+  });
+
+  it('shows the record for a VIN the distributor has no record of, says so, and never as its own', async () => {
+    const page = await newPage();
+
+    await owner(page).fetchVin({
+      vin: 'ZZ9MFRREC00000003',
+      isAuthorized: false,
+      identifiers: { vin: 'ZZ9MFRREC00000003', variant: 'VAR-LEAK' },
+      vehicleSpecification: { modelDescription: 'DESC-LEAK' },
+      vinDecode: { katashiki: 'ABC100', modelDescription: 'Sample Model' },
+      manufacturerRecord,
+    } as any);
+    await page.waitForChanges();
+
+    // Red, with a pill that names it a grey import and the sentence it is short for. Never green.
+    expect(shadow(page).querySelector('.lookup-card')?.getAttribute('data-verdict')).toBe('negative');
+    expect(shadow(page).querySelector('.lookup-summary .status-badge')?.classList.contains('is-negative')).toBe(true);
+    expect(text(page, '.lookup-summary .status-badge > span')).toBe(specificationLocale.greyImportUnauthorized);
+    expect(shadow(page).querySelector('.spec-record-notice')?.getAttribute('data-open')).toBe('true');
+    expect(text(page, '.spec-record-notice-band')).toBe(specificationLocale.manufacturerRecordNotice);
+
+    // The host's own model name from the VIN, the manufacturer's full katashiki, and the year it
+    // was built in under its own title: no model year is known.
+    expect(text(page, '.spec-title-value')).toBe('Sample Model');
+    expect(shadow(page).querySelector('.spec-title-year')).toBeNull();
+    expect(text(page, '.spec-identity .spec-cell[data-label="Katashiki"] .spec-value')).toBe('ABC100L-DEFGHJ');
+    expect(text(page, '.spec-identity .spec-cell[data-label="Production year"] .spec-value')).toBe('2023');
+    expect(texts(page, '.spec-identity .spec-cell-label .layer[data-active="true"]')).toEqual(['Production year']);
+    expect(colourValue(page)).toBe('X11 · Sample White');
+    expect(texts(page, '#spec-details-region .spec-value')).toEqual(['E20A', 'T8A']);
+
+    // Model code, variant and SFX stay blank, and nothing of the distributor's objects is read.
+    expect(shadow(page).querySelectorAll('.spec-identity .spec-value-content[data-empty="true"]')).toHaveLength(3);
+    expect(shadow(page).querySelectorAll('.spec-identity .spec-source-mark')).toHaveLength(0);
+    ['VAR-LEAK', 'DESC-LEAK'].forEach(leak => expect(everythingSaid(page)).not.toContain(leak));
+
+    // Its block is open: here the record is all there is to read.
+    expect(block(page)?.getAttribute('data-open')).toBe('true');
+    expect(region(page)?.getAttribute('data-open')).toBe('true');
+    expect(shadow(page).querySelector('.spec-record-summary')?.getAttribute('aria-expanded')).toBe('true');
+  });
+});

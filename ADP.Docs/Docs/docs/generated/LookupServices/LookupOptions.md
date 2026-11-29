@@ -58,6 +58,7 @@ The main configuration class for the lookup services.
 | DistributorStockPartLookupQuantityThreshold <div><strong>``int?``</strong></div> | The minimum stock quantity threshold for distributor stock lookup. Quantities below this are reported as QuantityNotWithinLookupThreshold. |
 | ShowPartLookupStockQauntity <div><strong>``bool``</strong></div> | Whether to show the actual stock quantity in part lookup results (vs. just availability status). Defaults to false. |
 | EnableManufacturerLookup <div><strong>``bool``</strong></div> | Whether the manufacturer part lookup feature is enabled. |
+| ManufacturerRecord <div><strong>``ManufacturerRecordOptions``</strong></div> | How a vehicle's manufacturer record takes part in the vehicle lookup: which fields take their value from it. The defaults take nothing, so a host without such records sees no change. |
 | CatalogPartShouldComeFromStock <div><strong>``bool``</strong></div> | Whether catalog part data should only come from stock records (vs. the dedicated catalog). |
 | LookupBrokerStock <div><strong>``bool``</strong></div> | Whether to look up broker stock data for vehicles. |
 | VehicleLookupStorageSource <div><strong>``StorageSources``</strong></div> | The storage backend to use for vehicle lookups (CosmosDB or DuckDB). |

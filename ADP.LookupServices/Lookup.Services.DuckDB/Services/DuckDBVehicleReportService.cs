@@ -892,6 +892,16 @@ public class DuckDBVehicleReportService(
             Map(x => x.VinDecodeKatashiki).Index(66);
             Map(x => x.VinDecodeModelDescription).Index(67);
             Map(x => x.VinDecodeModelYear).Index(68);
+
+            Map(x => x.ManufacturerRecordKatashiki).Index(69);
+            Map(x => x.ManufacturerRecordModelDescription).Index(70);
+            Map(x => x.ManufacturerRecordProductionDate).Index(71);
+            Map(x => x.ManufacturerRecordEngineCode).Index(72);
+            Map(x => x.ManufacturerRecordTransmissionCode).Index(73);
+            Map(x => x.ManufacturerRecordExteriorColorCode).Index(74);
+            Map(x => x.ManufacturerRecordInteriorColorCode).Index(75);
+            Map(x => x.ManufacturerRecordSource).Index(76);
+            Map(x => x.ManufacturerRecordUsedFor).Index(77);
         }
     }
 

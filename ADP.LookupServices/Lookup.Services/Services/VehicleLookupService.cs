@@ -179,6 +179,12 @@ public class VehicleLookupService
         if (!data.IsAuthorized && requestOptions.DecodeUnauthorizedVin)
             data.VinDecode = await new VehicleVinDecodeEvaluator(vehicleLookupStorageService, lookupOptions).Evaluate(vin);
 
+        // Runs before anything reads the identifiers and the specification, so the values the host's options
+        // take from the manufacturer's record are the ones the rest of the lookup sees.
+        data.ManufacturerRecord = await new VehicleManufacturerRecordEvaluator(
+                companyDataAggregate, lookupOptions, vehicleLookupStorageService, requestOptions.ManufacturerRecord)
+            .Evaluate(vehicle, data.Identifiers, data.VehicleSpecification, requestOptions.IncludeManufacturerRecord);
+
         // Enrich SSC recall parts with in-stock availability. This only does anything when the host has wired
         // LookupOptions.SSCPartStockScopeResolver (i.e. a Hub request that carries a region/branch scope);
         // anonymous, bulk and reporting callers leave it unset, so no stock read runs and IsAvailable stays

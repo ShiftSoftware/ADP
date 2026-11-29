@@ -28,3 +28,4 @@ The aggregate root model containing all company-related data for a vehicle (iden
 | PaintThicknessInspections <div><strong>``IEnumerable<PaintThicknessInspectionModel>``</strong></div> | Paint thickness inspection records for this VIN. |
 | Accessories <div><strong>``List<VehicleAccessoryModel>``</strong></div> | Accessories installed on this vehicle. |
 | ExtendedWarrantyEntries <div><strong>``List<ExtendedWarrantyModel>``</strong></div> | Extended warranty records for this VIN. |
+| ManufacturerRecords <div><strong>``List<ManufacturerVehicleRecordModel>``</strong></div> | What the manufacturer says about this VIN — see [ManufacturerVehicleRecordModel](/generated/Models/Vehicle/ManufacturerVehicleRecordModel.html). The authorization never reads it. |

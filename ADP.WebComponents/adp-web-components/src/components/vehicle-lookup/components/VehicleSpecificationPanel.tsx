@@ -3,7 +3,10 @@ import { InferType } from 'yup';
 
 import specificationSchema from '~locales/vehicleLookup/specification/type';
 import { VehicleLookupDTO } from '~types/generated/vehicle-lookup/vehicle-lookup-dto';
+import { VehicleManufacturerRecordDTO } from '~types/generated/vehicle-lookup/vehicle-manufacturer-record-dto';
+import { VehicleManufacturerRecordColorDTO } from '~types/generated/vehicle-lookup/vehicle-manufacturer-record-color-dto';
 
+import { InfoIcon } from '~assets/info-icon';
 import { ArrowIcon } from '~assets/arrow-icon';
 
 import { LookupHeadWait, PanelVerdict, StatusBadge, recordVerdict } from '~features/vehicle-info-layout';
@@ -16,7 +19,10 @@ export type SpecificationLocale = InferType<typeof specificationSchema>;
  * campaigns, service history, sales, paint readings and accessories are other panels' questions.
  * `identifiers.brandID` is an internal hash id — never rendered, spoken, titled or logged.
  */
-export type SpecificationRecord = Pick<VehicleLookupDTO, 'vin' | 'isAuthorized' | 'identifiers' | 'vehicleVariantInfo' | 'vehicleSpecification' | 'vinDecode'>;
+export type SpecificationRecord = Pick<
+  VehicleLookupDTO,
+  'vin' | 'isAuthorized' | 'identifiers' | 'vehicleVariantInfo' | 'vehicleSpecification' | 'vinDecode' | 'manufacturerRecord'
+>;
 
 /** What the strip — the band between the head and the body — shows. */
 
@@ -47,6 +53,12 @@ type Props = SpecPanelState & {
   /** The reader's choice, not the vehicle's: it survives a lookup and is reset only by `clearData()`. */
   detailsOpen: boolean;
   onToggleDetails: () => void;
+  /** The manufacturer's record of this VIN, from `manufacturerRecordView`; absent when the response carries none. */
+  manufacturerRecord?: ManufacturerRecordView;
+  /** Kept while its block is shut, as `retainedGroups` is. */
+  retainedRecord?: ManufacturerRecordView;
+  recordOpen: boolean;
+  onToggleRecord: () => void;
 };
 
 /**
@@ -113,11 +125,13 @@ const recordValues = (record?: SpecificationRecord): string[] => {
     normalise(identifiers?.trim),
     normalise(spec?.interiorColor),
     normalise(spec?.engine),
+    normalise(spec?.engineCode),
     normalise(spec?.engineType),
     normalise(spec?.cylinders, true),
     normalise(spec?.fuel),
     normalise(spec?.tankCap, true) || normalise(spec?.fuelLiter, true),
     normalise(spec?.transmission),
+    normalise(spec?.transmissionCode),
     normalise(spec?.class),
     normalise(spec?.bodyType),
     normalise(spec?.style),
@@ -134,39 +148,79 @@ const recordValues = (record?: SpecificationRecord): string[] => {
  */
 export const hasRecords = (record?: SpecificationRecord): boolean => recordValues(record).some(Boolean);
 
-export type DecodedValues = { model: string; katashiki: string; year?: number };
+/**
+ * The manufacturer's own record of the VIN, when the response carries one. By value, like
+ * `hasRecords`. It is a second source beside the distributor's and never stands in for it.
+ */
+export const manufacturerRecordOf = (record: SpecificationRecord | undefined, isError: boolean): VehicleManufacturerRecordDTO | undefined => {
+  const manufacturer = record?.manufacturerRecord;
+  if (isError || !record?.vin || !manufacturer) return undefined;
+
+  const values = [
+    manufacturer.katashiki,
+    manufacturer.catalogCode,
+    manufacturer.modelDescription,
+    manufacturer.productionDate,
+    manufacturer.engineCode,
+    manufacturer.transmissionCode,
+    manufacturer.exteriorColor?.code,
+    manufacturer.exteriorColor?.description,
+    manufacturer.interiorColor?.code,
+    manufacturer.interiorColor?.description,
+    manufacturer.interiorTrimCode,
+    ...(manufacturer.options ?? []).flatMap(option => [option?.name, option?.value]),
+  ];
+
+  return values.some(value => normalise(value)) ? manufacturer : undefined;
+};
+
+export type DecodedValues = {
+  model: string;
+  katashiki: string;
+  year?: number;
+  /** Set when the manufacturer has a record of the VIN: the rest of the grid reads from it. */
+  manufacturer?: VehicleManufacturerRecordDTO;
+};
 
 /**
- * The one thing the panel may say about a vehicle the distributor has no record of: the API marks
- * these as read from the VIN, not as the distributor's. `hasRecords` never counts them.
+ * All the panel may say about a vehicle the distributor has no record of: what the API marks as
+ * read from the VIN, and what the manufacturer recorded for it. `hasRecords` never counts either.
+ * The VIN's row names the model in the host's own words, so it leads there; the manufacturer's
+ * katashiki is the full one, so it leads there.
  */
 export const decodedValues = (record: SpecificationRecord | undefined, isError: boolean): DecodedValues | undefined => {
   if (isError || !record?.vin || record.isAuthorized !== false) return undefined;
 
-  const model = normalise(record.vinDecode?.modelDescription);
-  const katashiki = normalise(record.vinDecode?.katashiki);
+  const manufacturer = manufacturerRecordOf(record, isError);
+  const model = normalise(record.vinDecode?.modelDescription) || normalise(manufacturer?.modelDescription);
+  const katashiki = normalise(manufacturer?.katashiki) || normalise(record.vinDecode?.katashiki);
   // VIN character 10. The API sends it only beside a model or a katashiki, so it never stands alone.
   const year = record.vinDecode?.modelYear ?? undefined;
 
-  return model || katashiki ? { model, katashiki, year } : undefined;
+  return manufacturer || model || katashiki ? { model, katashiki, year, manufacturer } : undefined;
 };
 
 /** Amber, a statement without a verdict: without it nothing says where the values came from. */
 export const decodedVerdict = (locale: SpecificationLocale): PanelVerdict => ({ state: 'neutral', text: locale.decodedFromVin, accent: 'neutral' });
 
+/** Red, and said outright: a manufacturer's record does not put the vehicle in the distributor's. */
+export const manufacturerVerdict = (locale: SpecificationLocale): PanelVerdict => ({ state: 'negative', text: locale.greyImportUnauthorized, accent: 'negative' });
+
 /** The panel's pill and accent; `error` is the translated message of a failed lookup. */
-export const specificationVerdict = (record: SpecificationRecord | undefined, locale: ComponentLocale<typeof specificationSchema>, error?: string): PanelVerdict =>
-  decodedValues(record, !!error)
-    ? decodedVerdict(locale)
-    : recordVerdict({
-        locale: locale.sharedLocales,
-        error,
-        vehicleLoaded: !!record?.vin,
-        authorized: record?.isAuthorized,
-        // By value, not by object: the evaluators hand back `{}` for a VIN they know nothing about,
-        // and a green accent over a blank card is a verdict read off an absence.
-        hasRecords: hasRecords(record),
-      });
+export const specificationVerdict = (record: SpecificationRecord | undefined, locale: ComponentLocale<typeof specificationSchema>, error?: string): PanelVerdict => {
+  const decoded = decodedValues(record, !!error);
+  if (decoded) return decoded.manufacturer ? manufacturerVerdict(locale) : decodedVerdict(locale);
+
+  return recordVerdict({
+    locale: locale.sharedLocales,
+    error,
+    vehicleLoaded: !!record?.vin,
+    authorized: record?.isAuthorized,
+    // By value, not by object: the evaluators hand back `{}` for a VIN they know nothing about,
+    // and a green accent over a blank card is a verdict read off an absence.
+    hasRecords: hasRecords(record),
+  });
+};
 
 /**
  * One labelled value: `text`, an optional smaller `note`, or `colour` for the two code+name cells.
@@ -174,11 +228,17 @@ export const specificationVerdict = (record: SpecificationRecord | undefined, lo
 export type SpecCell = {
   key: string;
   label: string;
+  /** Every title the slot can carry, `label` among them, for the one slot whose title follows its value. */
+  titles?: string[];
   /** The typographic role: a code, a figure, or a word. An empty cell takes the grey dash's. */
   role: 'code' | 'figure' | 'word';
   text: string;
   note?: string;
+  /** The words beside a code: the catalogue's text for the trim, next to the vehicle's own code. */
+  description?: string;
   colour?: SpecColour;
+  /** Set when the value came from the manufacturer's record: the words of the cell's source mark. */
+  source?: string;
 };
 
 /**
@@ -213,21 +273,39 @@ const INTL_LOCALES: Record<string, string[]> = {
 
 export const intlLocalesFor = (lang: string): string[] => INTL_LOCALES[lang] ?? INTL_LOCALES.en;
 
-/**
- * Month and year: the record's date is a first-of-month, so printing a day would be a claim.
- */
-export const productionMonth = (raw: string | undefined, lang: string): string => {
+const dateOf = (raw: string | undefined): Date | undefined => {
   const value = normalise(raw);
-  if (!value) return '';
+  const date = value ? new Date(value) : undefined;
 
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
+  return date && !Number.isNaN(date.getTime()) ? date : undefined;
+};
 
+const formatDate = (raw: string | undefined, lang: string, options: Intl.DateTimeFormatOptions): string => {
   try {
-    return date.toLocaleDateString(intlLocalesFor(lang), { year: 'numeric', month: 'long' });
+    return dateOf(raw)?.toLocaleDateString(intlLocalesFor(lang), options) ?? '';
   } catch {
     return '';
   }
+};
+
+/**
+ * Month and year: the record's date is a first-of-month, so printing a day would be a claim.
+ */
+export const productionMonth = (raw: string | undefined, lang: string): string => formatDate(raw, lang, { year: 'numeric', month: 'long' });
+
+const colourOf = (colour: VehicleManufacturerRecordColorDTO | undefined): SpecColour => ({ code: normalise(colour?.code), name: normalise(colour?.description) });
+
+/**
+ * The words of a cell's source mark, for the fields the response says it filled from the
+ * manufacturer's record (`usedFor`). Nothing for a vehicle the panel may not speak for.
+ */
+const sourceMarks = (record: SpecificationRecord | undefined, locale: SpecificationLocale, readable: boolean) => {
+  const manufacturer = readable ? record?.manufacturerRecord : undefined;
+  const used = manufacturer?.usedFor ?? [];
+  const source = normalise(manufacturer?.source);
+  const words = source ? `${locale.manufacturerRecord}: ${source}` : locale.manufacturerRecord;
+
+  return (field: string): string | undefined => (used.includes(field) ? words : undefined);
 };
 
 /**
@@ -248,6 +326,13 @@ export const identityCells = (record: SpecificationRecord | undefined, locale: S
   const variant = readable ? record?.vehicleVariantInfo : undefined;
   const identifiers = readable ? record?.identifiers : undefined;
   const { year, recordYear } = readable ? modelYearOf(record) : {};
+  const source = sourceMarks(record, locale, readable);
+  // Only ever set for a VIN the distributor has no record of: a recorded vehicle's cells are its own.
+  const manufacturer = decoded?.manufacturer;
+  const modelYear = year ?? decoded?.year;
+  // The year a vehicle was built in is not its model year, so the cell is titled for what it holds.
+  const productionYear = modelYear === undefined ? dateOf(manufacturer?.productionDate)?.getFullYear() : undefined;
+  const shownYear = modelYear ?? productionYear;
 
   // The head's label is "Model" and carries the description; this cell carries the code. Where the
   // two resolve to the same string — a catalogue with no separate code, or a vehicle whose
@@ -261,21 +346,50 @@ export const identityCells = (record: SpecificationRecord | undefined, locale: S
     { key: 'katashiki', label: locale.katashiki, role: 'code', text: decoded?.katashiki || normalise(identifiers?.katashiki) },
     {
       key: 'modelYear',
-      label: locale.modelYear,
+      label: productionYear === undefined ? locale.modelYear : locale.productionYear,
+      titles: [locale.modelYear, locale.productionYear],
       role: 'figure',
       // Four digits, never a locale grouping separator: a year is not a quantity.
-      text: year !== undefined ? String(year) : decoded?.year !== undefined ? String(decoded.year) : '',
+      text: shownYear === undefined ? '' : String(shownYear),
       note: recordYear === undefined ? undefined : `${locale.recordYearNote} ${recordYear}`,
     },
-    { key: 'productionDate', label: locale.productionDate, role: 'figure', text: productionMonth(spec?.productionDate, lang) },
+    {
+      key: 'productionDate',
+      label: locale.productionDate,
+      role: 'figure',
+      text: productionMonth(spec?.productionDate ?? manufacturer?.productionDate, lang),
+      source: source('productionDate'),
+    },
     { key: 'sfx', label: locale.sfx, role: 'code', text: normalise(variant?.sfx) },
     // The paint code and the trim code are `identifiers`, the same object as the variant and the
     // katashiki: they *are* identity, and the paint is the first thing an advisor uses to find the
     // car in the lot. Both read as the code and whatever the distributor resolved for it.
-    { key: 'exteriorColour', label: locale.exteriorColour, role: 'code', text: '', colour: exteriorColour(readable ? record : undefined) },
-    { key: 'interiorColour', label: locale.interiorColour, role: 'code', text: '', colour: { code: normalise(identifiers?.trim), name: normalise(spec?.interiorColor) } },
+    {
+      key: 'exteriorColour',
+      label: locale.exteriorColour,
+      role: 'code',
+      text: '',
+      colour: manufacturer ? colourOf(manufacturer.exteriorColor) : exteriorColour(readable ? record : undefined),
+      source: source('exteriorColor'),
+    },
+    {
+      key: 'interiorColour',
+      label: locale.interiorColour,
+      role: 'code',
+      text: '',
+      colour: manufacturer ? colourOf(manufacturer.interiorColor) : { code: normalise(identifiers?.trim), name: normalise(spec?.interiorColor) },
+      source: source('interiorColor'),
+    },
   ];
 };
+
+/**
+ * Engine and transmission: the vehicle's own code leads and the catalogue's text for its trim
+ * describes it. They are different kinds of value, so neither replaces the other; without a code
+ * the text stands alone.
+ */
+const codedCell = (key: string, label: string, code: string, text: string, source?: string): SpecCell =>
+  code ? { key, label, role: 'code', text: code, description: same(code, text) ? '' : text, source } : { key, label, role: 'word', text, source };
 
 /**
  * Tier 2 — the other twelve fields in two groups, empty fields and empty groups dropped. The
@@ -285,8 +399,11 @@ export const identityCells = (record: SpecificationRecord | undefined, locale: S
  * Coded values render verbatim: `side` reads `LHD` or `1`, `fuel` `Petrol` or `P`. The panel is not
  * a decoder — expanding `1` would be a guess at a coding it has never been told.
  */
-export const detailGroups = (record: SpecificationRecord | undefined, locale: SpecificationLocale, readable: boolean): DetailGroup[] => {
+export const detailGroups = (record: SpecificationRecord | undefined, locale: SpecificationLocale, readable: boolean, decoded?: DecodedValues): DetailGroup[] => {
   const spec = readable ? record?.vehicleSpecification : undefined;
+  const source = sourceMarks(record, locale, readable);
+  // As in the identity grid: the record's own codes, only for a VIN the distributor has no record of.
+  const manufacturer = decoded?.manufacturer;
 
   const bodyType = normalise(spec?.bodyType);
   const style = normalise(spec?.style);
@@ -301,12 +418,18 @@ export const detailGroups = (record: SpecificationRecord | undefined, locale: Sp
       cells: [
         // Verbatim after the trim. A bare number is never suffixed "cc": the feed does not say what
         // unit it is.
-        { key: 'engine', label: locale.engine, role: 'word', text: normalise(spec?.engine) },
+        codedCell('engine', locale.engine, normalise(spec?.engineCode) || normalise(manufacturer?.engineCode), normalise(spec?.engine), source('engineCode')),
         { key: 'engineType', label: locale.engineType, role: 'word', text: normalise(spec?.engineType) },
         { key: 'cylinders', label: locale.cylinders, role: 'figure', text: normalise(spec?.cylinders, true) },
         { key: 'fuel', label: locale.fuel, role: 'word', text: normalise(spec?.fuel) },
         { key: 'fuelCapacity', label: locale.fuelCapacity, role: 'figure', text: capacity ? `${capacity} ${locale.litreUnit}` : '' },
-        { key: 'transmission', label: locale.transmission, role: 'word', text: normalise(spec?.transmission) },
+        codedCell(
+          'transmission',
+          locale.transmission,
+          normalise(spec?.transmissionCode) || normalise(manufacturer?.transmissionCode),
+          normalise(spec?.transmission),
+          source('transmissionCode'),
+        ),
       ],
     },
     {
@@ -340,6 +463,49 @@ export const detailsSummary = (groups: DetailGroup[], locale: SpecificationLocal
   };
 };
 
+/** The manufacturer's record as its block draws it: empty fields dropped, options in the order received. */
+export type ManufacturerRecordView = {
+  /** The host's label for where the record comes from and the day it was read, as one line. */
+  origin: string;
+  cells: SpecCell[];
+  /** Options that carry a value. Names and values are the manufacturer's own and are shown as sent. */
+  options: { name: string; value: string }[];
+  /** Options with no value: the name alone is the fact. */
+  flags: string[];
+};
+
+export const manufacturerRecordView = (
+  record: SpecificationRecord | undefined,
+  locale: SpecificationLocale,
+  lang: string,
+  isError: boolean,
+): ManufacturerRecordView | undefined => {
+  const manufacturer = manufacturerRecordOf(record, isError);
+  if (!manufacturer) return undefined;
+
+  const cells: SpecCell[] = [
+    { key: 'katashiki', label: locale.katashiki, role: 'code', text: normalise(manufacturer.katashiki) },
+    { key: 'catalogCode', label: locale.catalogCode, role: 'code', text: normalise(manufacturer.catalogCode) },
+    { key: 'model', label: locale.model, role: 'word', text: normalise(manufacturer.modelDescription) },
+    { key: 'productionDate', label: locale.productionDate, role: 'figure', text: productionMonth(manufacturer.productionDate, lang) },
+    { key: 'engineCode', label: locale.engineCode, role: 'code', text: normalise(manufacturer.engineCode) },
+    { key: 'transmissionCode', label: locale.transmissionCode, role: 'code', text: normalise(manufacturer.transmissionCode) },
+    { key: 'exteriorColour', label: locale.exteriorColour, role: 'code', text: '', colour: colourOf(manufacturer.exteriorColor) },
+    { key: 'interiorColour', label: locale.interiorColour, role: 'code', text: '', colour: colourOf(manufacturer.interiorColor) },
+    { key: 'interiorTrimCode', label: locale.interiorTrimCode, role: 'code', text: normalise(manufacturer.interiorTrimCode) },
+  ];
+
+  const options = (manufacturer.options ?? []).map(option => ({ name: normalise(option?.name), value: normalise(option?.value) }));
+  const read = formatDate(manufacturer.recordedAt, lang, { year: 'numeric', month: 'long', day: 'numeric' });
+
+  return {
+    origin: [normalise(manufacturer.source), read ? `${locale.recordRead} ${read}` : ''].filter(Boolean).join(' · '),
+    cells: cells.filter(cell => !cellIsEmpty(cell)),
+    options: options.filter(option => option.value),
+    flags: options.filter(option => option.name && !option.value).map(option => option.name),
+  };
+};
+
 /**
  * One labelled value, in the labelled-card form at every width: a record's fields are labelled
  * values, not columns. `blank` is the idle case — the box is kept with a non-breaking space, since
@@ -356,11 +522,23 @@ const SpecCellView: FunctionalComponent<{ cell: SpecCell; blank: boolean; key?: 
       {/* A real element rather than a ::before caption: generated content is announced by most
           screen readers, so the CSS caption plus the sr-only span the language suggests would be
           heard twice. The data-label stays as the stable hook. */}
-      <span class="spec-cell-label">{cell.label}</span>
+      {/* A title is not under a cover, so one that can change keeps both wordings mounted and
+          cross-fades between them. */}
+      <span class={{ 'spec-cell-label': true, 'layer-stack': !!cell.titles }}>
+        {cell.titles
+          ? cell.titles.map(title => (
+              <span class="layer" data-active={title === cell.label ? 'true' : 'false'}>
+                {title}
+              </span>
+            ))
+          : cell.label}
+      </span>
 
       <span class="spec-value shift-skeleton resize-settle" data-role={empty ? 'empty' : cell.role}>
         <span class="spec-value-content" data-empty={blank ? 'true' : 'false'}>
           {blank ? ' ' : <SpecCellValue cell={cell} />}
+          {/* Inside the value block, so it changes under the cover with the value it speaks for. */}
+          {!!cell.source && !empty && <span class="spec-source-mark" role="img" title={cell.source} aria-label={cell.source} />}
         </span>
       </span>
     </div>
@@ -381,6 +559,15 @@ const SpecCellValue: FunctionalComponent<{ cell: SpecCell }> = ({ cell }) => {
       </span>
     );
   }
+
+  if (cell.description)
+    return (
+      <span class="spec-coded">
+        <span class="spec-value-text">{cell.text}</span>
+        <span class="spec-coded-separator">{' · '}</span>
+        <span class="spec-coded-description">{cell.description}</span>
+      </span>
+    );
 
   return (
     <span>
@@ -416,6 +603,7 @@ export const headStatement = (record: SpecificationRecord | undefined, readable:
  */
 export const VehicleSpecificationPanel: FunctionalComponent<Props> = props => {
   const { locale, record, error, loading, leaving = false, verdict, lang, groups, retainedGroups, detailsOpen, onToggleDetails } = props;
+  const { manufacturerRecord, retainedRecord, recordOpen, onToggleRecord } = props;
 
   const vehicleLoaded = !!record?.vin && !error;
   /**
@@ -445,6 +633,15 @@ export const VehicleSpecificationPanel: FunctionalComponent<Props> = props => {
   const regionOpen = shellOpen && detailsOpen;
   const held = !groups.length && retainedGroups.length > 0;
   const summary = detailsSummary(shown, locale);
+
+  // The manufacturer's record is a block of the same kind: a shell that shuts over the outgoing
+  // content when the next vehicle has none, and a region inside it that answers to the reader.
+  const shownRecord = manufacturerRecord ?? retainedRecord;
+  const recordShellOpen = !!manufacturerRecord && !leaving;
+  const recordRegionOpen = recordShellOpen && recordOpen;
+  const recordHeld = !manufacturerRecord && !!retainedRecord;
+  // The sentence the pill is short for, only where the record is all the panel has.
+  const noticeOpen = !!decoded?.manufacturer && !leaving;
 
   return (
     <section class="spec-card" data-verdict={verdict.state} data-phase={loading ? 'busy' : 'settled'}>
@@ -479,6 +676,16 @@ export const VehicleSpecificationPanel: FunctionalComponent<Props> = props => {
           transition list would replace the other depending on source order. */}
       <div class="lookup-slide-clip">
         <div class="spec-under-head lookup-slide">
+          {/* The words never change, so the band stays mounted and only its row opens and shuts. */}
+          <div class="spec-record-notice collapsible" data-open={noticeOpen ? 'true' : 'false'} aria-hidden={noticeOpen ? null : 'true'}>
+            <div class="collapsible-body">
+              <p class="spec-record-notice-band shift-sheen">
+                <InfoIcon class="spec-record-notice-icon" />
+                <span>{locale.manufacturerRecordNotice}</span>
+              </p>
+            </div>
+          </div>
+
           {/* The grid's title, and a fixed one: the eight labelled cells below are the same in every
               state, so it is never covered and never swapped for something else. */}
           <div class="spec-lead">
@@ -539,6 +746,74 @@ export const VehicleSpecificationPanel: FunctionalComponent<Props> = props => {
                       </div>
                     </section>
                   ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* The manufacturer's record of the VIN: a second source, so it has a block of its own
+              under the distributor's and never mixes into the grid above. */}
+          <div
+            class={{ 'spec-record': true, 'collapsible': true, 'loading': recordHeld }}
+            data-open={recordShellOpen ? 'true' : 'false'}
+            data-empty={manufacturerRecord ? 'false' : 'true'}
+            aria-hidden={recordShellOpen ? null : 'true'}
+          >
+            <div class="collapsible-body">
+              {/* Named by its own words, so it needs no label: the title and the source are the row. */}
+              <button type="button" class="spec-record-summary" aria-expanded={recordRegionOpen ? 'true' : 'false'} aria-controls="spec-record-region" onClick={onToggleRecord}>
+                <span class="spec-record-caption">
+                  <span class="spec-record-title">
+                    {/* The key to the mark on a cell above that was filled from this record. */}
+                    <span class="spec-source-mark" aria-hidden="true" />
+                    {locale.manufacturerRecord}
+                  </span>
+                  <span class="spec-record-origin shift-skeleton">{shownRecord?.origin ? `— ${shownRecord.origin}` : ''}</span>
+                </span>
+
+                <span class="spec-record-button" aria-hidden="true">
+                  <ArrowIcon class="spec-record-chevron" />
+                </span>
+              </button>
+
+              <div id="spec-record-region" class="collapsible" data-open={recordRegionOpen ? 'true' : 'false'} aria-hidden={recordRegionOpen ? null : 'true'}>
+                <div class="collapsible-body">
+                  {!!shownRecord?.cells.length && (
+                    <section class="spec-group" data-group="recordFields" role="group" aria-label={locale.manufacturerRecord}>
+                      <div class="spec-group-grid">
+                        {shownRecord.cells.map(cell => (
+                          <SpecCellView key={cell.key} cell={cell} blank={false} />
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {!!shownRecord && shownRecord.options.length + shownRecord.flags.length > 0 && (
+                    <section class="spec-group" data-group="recordOptions" role="group" aria-label={locale.recordOptions}>
+                      <span class="spec-group-label">{locale.recordOptions}</span>
+
+                      {shownRecord.options.length > 0 && (
+                        <dl class="spec-record-options">
+                          {shownRecord.options.map((option, index) => (
+                            <div class="spec-record-option" key={`${index}-${option.name}`}>
+                              <dt class="spec-record-option-name shift-skeleton">{option.name}</dt>
+                              <dd class="spec-record-option-value shift-skeleton">{option.value}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                      )}
+
+                      {shownRecord.flags.length > 0 && (
+                        <ul class="spec-record-flags">
+                          {shownRecord.flags.map((flag, index) => (
+                            <li class="spec-record-flag shift-skeleton" key={`${index}-${flag}`}>
+                              {flag}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </section>
+                  )}
                 </div>
               </div>
             </div>
