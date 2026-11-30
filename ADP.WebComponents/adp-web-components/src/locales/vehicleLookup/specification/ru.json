@@ -40,5 +40,8 @@
   "greyImportUnauthorized": "Серый импорт (неавторизованный)",
   "manufacturerRecordNotice": "Серый импорт (неавторизованный): этот автомобиль отсутствует в записях дистрибьютора. Здесь показана запись производителя об этом VIN.",
   "recordRead": "прочитано:",
-  "recordOptions": "Опции"
+  "recordOptions": "Опции",
+  "recordOptionName": "Опция",
+  "recordOptionDetails": "Описание опции",
+  "recordFlags": "Пакеты и спецификации"
 }

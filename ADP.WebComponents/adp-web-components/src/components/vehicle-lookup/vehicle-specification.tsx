@@ -254,14 +254,11 @@ export class VehicleSpecification implements MultiLingual, VehicleInfoLayoutInte
 
   // #region The manufacturer's record
 
-  /**
-   * The reader's choice, kept like `detailsOpen`. Unset, the block follows the vehicle: shut on one
-   * the distributor has on record, open on one it has not, where the record is all there is to read.
-   */
+  /** The reader's choice, kept like `detailsOpen`. Unset, the block is open. */
   @State() recordOpen?: boolean;
 
   private recordIsOpen(): boolean {
-    return this.recordOpen ?? this.vehicleLookup?.isAuthorized === false;
+    return this.recordOpen ?? true;
   }
 
   private toggleRecord = () => {

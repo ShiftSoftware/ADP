@@ -788,30 +788,42 @@ export const VehicleSpecificationPanel: FunctionalComponent<Props> = props => {
                     </section>
                   )}
 
-                  {!!shownRecord && shownRecord.options.length + shownRecord.flags.length > 0 && (
+                  {!!shownRecord && shownRecord.options.length > 0 && (
                     <section class="spec-group" data-group="recordOptions" role="group" aria-label={locale.recordOptions}>
                       <span class="spec-group-label">{locale.recordOptions}</span>
 
-                      {shownRecord.options.length > 0 && (
-                        <dl class="spec-record-options">
-                          {shownRecord.options.map((option, index) => (
-                            <div class="spec-record-option" key={`${index}-${option.name}`}>
-                              <dt class="spec-record-option-name shift-skeleton">{option.name}</dt>
-                              <dd class="spec-record-option-value shift-skeleton">{option.value}</dd>
-                            </div>
-                          ))}
-                        </dl>
-                      )}
+                      {/* The column heads, once per column; the dt/dd pairs already say which is which. */}
+                      <div class="spec-record-options spec-record-options-head" aria-hidden="true">
+                        {(shownRecord.options.length > 1 ? ['first', 'second'] : ['first']).map(column => (
+                          <div class="spec-record-option spec-record-option-head" data-column={column} key={column}>
+                            <span>{locale.recordOptionName}</span>
+                            <span>{locale.recordOptionDetails}</span>
+                          </div>
+                        ))}
+                      </div>
 
-                      {shownRecord.flags.length > 0 && (
-                        <ul class="spec-record-flags">
-                          {shownRecord.flags.map((flag, index) => (
-                            <li class="spec-record-flag shift-skeleton" key={`${index}-${flag}`}>
-                              {flag}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
+                      <dl class="spec-record-options">
+                        {shownRecord.options.map((option, index) => (
+                          <div class="spec-record-option" key={`${index}-${option.name}`}>
+                            <dt class="spec-record-option-name shift-skeleton">{option.name}</dt>
+                            <dd class="spec-record-option-value shift-skeleton">{option.value}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </section>
+                  )}
+
+                  {/* Options with no value: the name alone is the fact, so they are chips under a heading of their own. */}
+                  {!!shownRecord && shownRecord.flags.length > 0 && (
+                    <section class="spec-group" data-group="recordFlags" role="group" aria-label={locale.recordFlags}>
+                      <span class="spec-group-label">{locale.recordFlags}</span>
+                      <ul class="spec-record-flags">
+                        {shownRecord.flags.map((flag, index) => (
+                          <li class="spec-record-flag shift-skeleton" key={`${index}-${flag}`}>
+                            {flag}
+                          </li>
+                        ))}
+                      </ul>
                     </section>
                   )}
                 </div>

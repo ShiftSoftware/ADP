@@ -40,5 +40,8 @@
   "greyImportUnauthorized": "Grey import (Unauthorized)",
   "manufacturerRecordNotice": "Grey import (Unauthorized): this vehicle is not in the distributor's records. What is shown here is the manufacturer's record of the VIN.",
   "recordRead": "read:",
-  "recordOptions": "Options"
+  "recordOptions": "Options",
+  "recordOptionName": "Option",
+  "recordOptionDetails": "Option details",
+  "recordFlags": "Packages and specs"
 }

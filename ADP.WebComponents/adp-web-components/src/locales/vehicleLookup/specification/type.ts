@@ -45,6 +45,9 @@ const specification = object({}).concat(
     'manufacturerRecordNotice',
     'recordRead',
     'recordOptions',
+    'recordOptionName',
+    'recordOptionDetails',
+    'recordFlags',
   ]),
 );
 

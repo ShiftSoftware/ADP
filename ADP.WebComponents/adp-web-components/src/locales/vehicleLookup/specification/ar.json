@@ -40,5 +40,8 @@
   "greyImportUnauthorized": "استيراد رمادي (غير معتمد)",
   "manufacturerRecordNotice": "استيراد رمادي (غير معتمد): هذه المركبة غير مسجّلة في سجلات الموزّع. المعروض هنا هو سجل الشركة المصنّعة لرقم الشاصي هذا.",
   "recordRead": "تاريخ القراءة:",
-  "recordOptions": "الخيارات"
+  "recordOptions": "الخيارات",
+  "recordOptionName": "الخيار",
+  "recordOptionDetails": "تفاصيل الخيار",
+  "recordFlags": "الحزم والمواصفات"
 }

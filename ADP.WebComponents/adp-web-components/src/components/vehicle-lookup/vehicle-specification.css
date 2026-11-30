@@ -579,10 +579,12 @@
   box-shadow: inset 0 -1px 0 var(--line-soft);
 }
 
+/* A name reads as a cell label and its value as a coded value, as on the fields above. */
 .spec-record-option-name {
   color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
   line-height: 1.3;
   overflow-wrap: anywhere;
 }
@@ -591,9 +593,32 @@
   margin: 0;
   color: var(--ink);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 760;
+  letter-spacing: 0.01em;
   line-height: 1.3;
   overflow-wrap: anywhere;
+}
+
+/* The column heads sit on the options' own grid, so they line up with whatever columns it makes. */
+.spec-group[data-group='recordOptions'] {
+  container: spec-record-options / inline-size;
+}
+
+.spec-record-option-head {
+  padding: 0 0 6px;
+  color: var(--ink);
+  font-size: 10px;
+  font-weight: 760;
+  letter-spacing: 0.08em;
+  line-height: 1.2;
+  text-transform: uppercase;
+}
+
+/* One column below the width that fits two: the second head would sit on a row of its own. */
+@container spec-record-options (max-width: 543.98px) {
+  .spec-record-option-head[data-column='second'] {
+    display: none;
+  }
 }
 
 /* An option with no value is a flag: its name is the whole fact, so it is a chip, not a row. Ringed
@@ -605,10 +630,6 @@
   margin: 0;
   padding: 0;
   list-style: none;
-}
-
-.spec-record-options + .spec-record-flags {
-  margin-top: 12px;
 }
 
 .spec-record-flag {

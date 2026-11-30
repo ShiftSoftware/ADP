@@ -1121,7 +1121,7 @@ describe('vehicle-specification — the manufacturer’s record', () => {
     expect(shadow(page).querySelectorAll('.spec-coded')).toHaveLength(0);
   });
 
-  it('marks what it filled on a recorded vehicle and keeps its own block shut until asked', async () => {
+  it('marks what it filled on a recorded vehicle and opens its own block', async () => {
     const page = await newPage();
 
     await owner(page).fetchVin({
@@ -1153,16 +1153,11 @@ describe('vehicle-specification — the manufacturer’s record', () => {
     expect(transmission?.querySelector('.spec-value')?.textContent?.trim()).toBe('Automatic');
     expect(transmission?.querySelector('.spec-source-mark')).toBeNull();
 
-    // The block is there, named and sourced, and shut.
+    // The block is there, named and sourced, and open.
     const row = shadow(page).querySelector('.spec-record-summary') as HTMLButtonElement;
     expect(block(page)?.getAttribute('data-open')).toBe('true');
     expect(text(page, '.spec-record-title')).toBe(specificationLocale.manufacturerRecord);
     expect(text(page, '.spec-record-origin')).toContain('Manufacturer catalogue');
-    expect(row.getAttribute('aria-expanded')).toBe('false');
-    expect(region(page)?.getAttribute('data-open')).toBe('false');
-
-    row.click();
-    await page.waitForChanges();
     expect(row.getAttribute('aria-expanded')).toBe('true');
     expect(region(page)?.getAttribute('data-open')).toBe('true');
 
