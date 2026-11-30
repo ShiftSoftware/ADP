@@ -142,6 +142,8 @@ public static class DmsWarrantyClaimDraftBuilder
     /// <summary>
     /// One claim line per distinct part number, the DMS quantities added up and rounded up to a whole number.
     /// Description and price come from the part lookup; the DMS description stands in when the lookup has none.
+    /// A line counts as found in the lookup (its price locked on the form) only when the lookup priced it: a part
+    /// the lookup knows but has no price for in the claim's currency is left for the dealer to price.
     /// </summary>
     private static List<WarrantyClaimPartLineDTO> BuildPartLines(
         DmsWarrantyClaimDraftRequest request, IReadOnlyDictionary<string, WarrantyClaimPartPriceDTO?> partPrices)
@@ -163,7 +165,7 @@ public static class DmsWarrantyClaimDraftBuilder
                         Qty = (int)Math.Ceiling(quantity),
                         PartDescription = FirstNonEmpty(lookup?.PartDescription, group.Select(x => x.Description).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x))),
                         Price = lookup?.WarrantyPrice,
-                        FoundInLookup = lookup is not null,
+                        FoundInLookup = lookup?.WarrantyPrice > 0,
                         PayCode = NotChosen,
                         LocalF = NotChosen,
                     },

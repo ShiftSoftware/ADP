@@ -171,6 +171,22 @@ public class DmsWarrantyClaimDraftTests
     }
 
     [Fact]
+    public void A_part_the_lookup_knows_but_has_no_price_for_is_left_for_the_dealer_to_price()
+    {
+        var prices = new Dictionary<string, WarrantyClaimPartPriceDTO?>
+        {
+            ["04152-YZZD1"] = new() { PartDescription = "OIL FILTER", WarrantyPrice = null },
+            ["08880-85970"] = new() { PartDescription = "ENGINE OIL", WarrantyPrice = 0 },
+        };
+
+        var claim = DmsWarrantyClaimDraftBuilder.Build(AWorkOrder(), FlatRates, prices, new DateTime(2024, 3, 1), Rates);
+
+        // Not marked as found in the lookup: the form locks the price of a line that is.
+        Assert.All(claim.WarrantyClaimPartLines, x => Assert.False(x.FoundInLookup));
+        Assert.Equal("OIL FILTER", Assert.Single(claim.WarrantyClaimPartLines, x => x.PartNumber == "04152-YZZD1").PartDescription);
+    }
+
+    [Fact]
     public void Without_the_brand_the_franchise_is_left_for_the_dealer_and_every_labor_is_claimed_without_hours()
     {
         var request = AWorkOrder();
@@ -343,5 +359,23 @@ public class DmsWarrantyClaimDraftTests
 
         Assert.True(WarrantyClaimService.MissesLaborHours(dto));
         Assert.Contains(WarrantyClaimService.MissingLaborHoursMessage, new WarrantyClaimService().DmsDraftProblems(new Entities.WarrantyClaim(), dto));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    public void A_completed_draft_still_needs_a_price_on_every_part_line(int? price)
+    {
+        var dto = ACompletedDraft();
+        dto.WarrantyClaimPartLines[^1].Price = price;
+
+        Assert.True(WarrantyClaimService.MissesPartPrices(dto));
+        Assert.Contains(WarrantyClaimService.MissingPartPricesMessage, new WarrantyClaimService().DmsDraftProblems(new Entities.WarrantyClaim(), dto));
+    }
+
+    [Fact]
+    public void A_completed_draft_with_every_part_priced_misses_no_price()
+    {
+        Assert.False(WarrantyClaimService.MissesPartPrices(ACompletedDraft()));
     }
 }

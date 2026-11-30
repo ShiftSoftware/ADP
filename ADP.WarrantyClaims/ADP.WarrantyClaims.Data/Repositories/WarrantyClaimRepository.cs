@@ -153,10 +153,13 @@ public class WarrantyClaimRepository :
             dto.ManufacturerErrorMessage = null;
         }
 
-        // A DMS draft's unknown hours are stored as 0 (the column takes no null): shown as not entered yet, so the
-        // dealer has to enter them before the claim saves.
+        // A DMS draft's unknown hours and part prices are stored as 0 (the columns take no null): shown as not
+        // entered yet, so the dealer has to enter them before the claim saves.
         if (entity.Source == ClaimSource.Dms && entity.ClaimStatus == ClaimStatus.Draft)
+        {
             dto.WarrantyClaimLaborLines.Where(x => x.Hour == 0).ToList().ForEach(x => x.Hour = null);
+            dto.WarrantyClaimPartLines.Where(x => x.Price == 0).ToList().ForEach(x => x.Price = null);
+        }
 
         dto.StatusHistory = await WarrantyClaimHistory.Instance.ReadAsync(this.db, entity.ID, isDistributor);
 
@@ -189,6 +192,11 @@ public class WarrantyClaimRepository :
         if (entity.Source == ClaimSource.Dms && !creatingDmsDraft && !asDistributor && WarrantyClaimService.MissesLaborHours(dto))
             throw new ShiftEntityException(new Message("Error in Labor Lines", WarrantyClaimService.MissingLaborHoursMessage),
                 additionalData: new Dictionary<string, object> { ["ErrorCode"] = "MissingLaborHours" });
+
+        // The same for its part lines: an unknown price was stored as 0, and a part at 0 is never claimed.
+        if (entity.Source == ClaimSource.Dms && !creatingDmsDraft && !asDistributor && WarrantyClaimService.MissesPartPrices(dto))
+            throw new ShiftEntityException(new Message("Error in Part Lines", WarrantyClaimService.MissingPartPricesMessage),
+                additionalData: new Dictionary<string, object> { ["ErrorCode"] = "MissingPartPrices" });
 
         this.warrantyClaimService.WarrantyLinesValidationAndTransformation(actionType, entity, dto, asDistributor, isDmsDraft: creatingDmsDraft);
 
