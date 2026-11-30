@@ -40,7 +40,7 @@ namespace ShiftSoftware.ADP.Darlastic.Engine;
 /// Key columns use a BIN2 collation to match the code's Ordinal string semantics. All writes are
 /// set-based: bulk-copy into #temp tables, then MERGE/INSERT deltas only.
 /// </summary>
-public static class Registry
+public static partial class Registry
 {
     private const string DefaultServer = @"Server=localhost\SQLEXPRESS;Integrated Security=true;TrustServerCertificate=true";
     // One registry per tenant. DARLASTIC_DB names the tenant's registry database (auto-created);
@@ -383,7 +383,7 @@ public static class Registry
 
         // ---- case evidence (2026-07-29) -------------------------------------------------
         // Collected by the resolve's own pair walk — the only pass that sees the whole corpus.
-        // All three are derived state, rewritten wholesale each run like StewardQueue.
+        // All three are derived state, kept equal to each run like StewardQueue (Registry.DerivedTables.cs).
         //
         // Index guards below test sys.indexes, NOT OBJECT_ID(name, 'I') — an index is not a
         // schema-scoped object, so OBJECT_ID never finds one and the guard reads "absent" forever.
@@ -811,6 +811,13 @@ public static class Registry
         /// <summary>Content hash of the recorded configuration; null when none is recorded.</summary>
         public string? MatchSettingsHash;
 
+        /// <summary>What this run wrote to each derived table (<see cref="DerivedTable"/>): rows written, removed and
+        /// left as they were. Not a delta (excluded from <see cref="IsZeroDelta"/>): these tables follow the run.</summary>
+        public Dictionary<string, DerivedTableWrites> DerivedTables = new(StringComparer.Ordinal);
+
+        /// <summary>The run wrote or removed no row of <paramref name="table"/> (false when the table is not reported).</summary>
+        public bool DerivedTableUnchanged(string table) => DerivedTables.TryGetValue(table, out var w) && !w.Changed;
+
         /// <summary>The D3 acceptance: unchanged sources must produce zero deltas of EVERY kind —
         /// not just zero pending artifacts (a silent mass-rehash must fail the banner too).</summary>
         public bool IsZeroDelta =>
@@ -832,6 +839,10 @@ public static class Registry
                 ? $"\n  {Events.Describe()}" +
                   (EventsViaPriorAssignment > 0 ? $"\n    profile-linked via the registry's last assignment (profile not in this run's input): {EventsViaPriorAssignment:N0}" : "") +
                   $"\n    largest timeline: {MaxEventsPerGolden:N0} events on one golden"
+                : "") +
+            (DerivedTables.Count > 0
+                ? "\n  derived tables, rows written / removed / unchanged: " + string.Join("; ", DerivedTables.Select(kv =>
+                    $"{kv.Key} {kv.Value.Written:N0} / {kv.Value.Removed:N0} / {kv.Value.Unchanged:N0}{(kv.Value.Rewritten ? " (rewritten)" : "")}"))
                 : "");
     }
 
@@ -1321,6 +1332,10 @@ public static class Registry
                     "partial event source. If the change is genuine, set DARLASTIC_FORCE=1.");
         }
 
+        // ---- derived tables: compared with what they hold before the transaction, which then carries only the
+        // rows that differ (per-golden evidence stages every record, so the staged records are all of them).
+        var derived = PlanDerivedTables(conn, records, merge, root => finalId[root], Root, summaryRows, allRecords: recordReasons is not null);
+
         // ---- write everything (set-based, deltas only)
         m.RunId = Convert.ToInt32(Scalar(conn,
             "INSERT INTO Darlastic.ResolveRun (StartedUtc) OUTPUT INSERTED.RunID VALUES (SYSUTCDATETIME())"));
@@ -1328,13 +1343,12 @@ public static class Registry
         WriteIdentities(conn, tx, newIdentities, redirects, deactivated, reactivated, m.RunId);
         WriteProfiles(conn, tx, profileRows, removedKeys, m.RunId);
         WriteArtifacts(conn, tx, artifactRows, m.RunId);
-        WriteStewardQueue(conn, tx, records, merge.StewardPairs, merge.Catalog, m.RunId, allRecords: recordReasons is not null);
+        // The queue, the case evidence and the summaries ride in the same transaction: all are derived state from
+        // the same walk, and a run that committed one without the others would leave a surface showing categories
+        // from one resolve against records from another.
+        WriteDerivedTables(conn, tx, derived, m.RunId);
         m.StewardQueued = merge.StewardPairs.Count;
-        // Case evidence rides in the same transaction as the queue: both are derived state from the
-        // same walk, and a run that committed one without the other would leave a surface showing
-        // categories from one resolve against records from another.
-        WriteCaseEvidence(conn, tx, records, merge, root => finalId[root], Root, m.RunId);
-        WriteIdentitySummaries(conn, tx, summaryRows, m.RunId);
+        m.DerivedTables = derived.Writes();
         using (var cmd = new SqlCommand("""
             UPDATE Darlastic.ResolveRun SET FinishedUtc = SYSUTCDATETIME(),
                 Records=@r, Identities=@i, Minted=@mi, Inherited=@in, Redirected=@rd, Deactivated=@da, Reactivated=@ra,
@@ -1569,143 +1583,6 @@ public static class Registry
     }
 
     /// <summary>
-    /// Persist the steward queue — the [0.80, 0.90) band pairs with their two normalized source
-    /// records — as a DERIVED projection of this resolve run. This is what makes a stateless
-    /// steward surface possible: a UI loads ~10⁴ queue records from SQL and serves cases with
-    /// live trace recompute, instead of re-scoring the whole corpus in memory at startup (the
-    /// case browser's minutes/GBs dev-loop shape). Replaced wholesale every run — the queue is a
-    /// function of the run, not a delta-disciplined source artifact; IsZeroDelta ignores it.
-    ///
-    /// <para><paramref name="allRecords"/> (per-golden evidence) stages every record, so a surface
-    /// can show all the members of any golden customer, not only those that appear in a queued or
-    /// catalogued pair.</para>
-    /// </summary>
-    private static void WriteStewardQueue(SqlConnection conn, SqlTransaction tx,
-        IReadOnlyList<RealRecord> records, List<(int A, int B, float Score)> pairs,
-        List<Merge.CatalogEntry> catalog, int runId, bool allRecords = false)
-    {
-        Exec(conn, tx, "DELETE FROM Darlastic.StewardQueue; DELETE FROM Darlastic.StewardRecord");
-        if (pairs.Count == 0 && catalog.Count == 0 && !allRecords) return;
-
-        // StewardRecord backs BOTH the queue and the catalog: a catalogued case is unreadable
-        // without its two records, and re-reading the sources to render one is exactly the cost
-        // this staging exists to avoid.
-        var recIdxs = allRecords ? new HashSet<int>(Enumerable.Range(0, records.Count)) : new HashSet<int>();
-        foreach (var p in pairs) { recIdxs.Add(p.A); recIdxs.Add(p.B); }
-        foreach (var c in catalog) { recIdxs.Add(c.A); recIdxs.Add(c.B); }
-
-        var rt = NewTable(("SourceSystem", typeof(string)), ("SourceRecordId", typeof(string)), ("RunID", typeof(int)), ("Payload", typeof(string)));
-        foreach (var i in recIdxs.OrderBy(i => i))
-        {
-            var r = records[i];
-            rt.Rows.Add(r.SourceSystem, r.SourceRecordId, runId, System.Text.Json.JsonSerializer.Serialize(r));
-        }
-        BulkInto(conn, tx, rt, "Darlastic.StewardRecord");
-
-        var qt = NewTable(("PairKey", typeof(string)), ("RunID", typeof(int)), ("Score", typeof(float)),
-            ("SourceSystemA", typeof(string)), ("SourceRecordIdA", typeof(string)),
-            ("SourceSystemB", typeof(string)), ("SourceRecordIdB", typeof(string)));
-        foreach (var (a, b, score) in pairs)
-        {
-            var (x, y) = Merge.CanonicalPair(records[a], records[b]);
-            qt.Rows.Add(Merge.PairKey(x, y),
-                runId, score, x.SourceSystem, x.SourceRecordId, y.SourceSystem, y.SourceRecordId);
-        }
-        BulkInto(conn, tx, qt, "Darlastic.StewardQueue");
-    }
-
-    /// <summary>
-    /// Persist the resolve's case evidence: every auto-merge edge, exact per-category counts, and a
-    /// capped browsable sample per category.
-    ///
-    /// <para><b>Why this has to happen here.</b> The resolve's pair walk is the only pass that sees
-    /// the whole corpus. A browsing surface that re-derives categories from whatever records it
-    /// happens to hold reports the size of its own sample as the size of the corpus — measured
-    /// 2026-07-29 in production, where a queue-backed browser showed 13,591 auto-merges against the
-    /// 437,238 that actually fired, with nothing on screen to suggest the number was wrong.</para>
-    ///
-    /// <para>All three tables are derived state, rewritten wholesale each run — the same discipline
-    /// StewardQueue follows. They are deliberately NOT delta-guarded like ProjectionState: that
-    /// ledger's hashes are the basis of the zero-delta acceptance, and mixing wholesale-rewritten
-    /// families into it would make per-run write volume useless as a health metric.</para>
-    /// </summary>
-    /// <summary>
-    /// Persist the per-identity browsing summary. Multi-record identities only — at production scale that
-    /// is ~249K rows out of 919K identities, and the 670K single-record ones have nothing to say —
-    /// unless the run collected per-golden evidence, in which case every identity has a row and
-    /// <c>Categories</c> carries its <see cref="GoldenReason"/>s in the high 32 bits.
-    /// </summary>
-    private static void WriteIdentitySummaries(SqlConnection conn, SqlTransaction tx,
-        List<(long Id, int Members, int Sources, string Name, long Cats)> rows, int runId)
-    {
-        Exec(conn, tx, "DELETE FROM Darlastic.IdentitySummary");
-        if (rows.Count == 0) return;
-
-        var t = NewTable(("IdentityID", typeof(long)), ("RunID", typeof(int)),
-            ("MemberCount", typeof(int)), ("SourceCount", typeof(int)),
-            ("GoldenName", typeof(string)), ("Categories", typeof(long)));
-        foreach (var r in rows)
-            t.Rows.Add(r.Id, runId, r.Members, r.Sources,
-                r.Name.Length > 400 ? r.Name[..400] : r.Name, r.Cats);
-        BulkInto(conn, tx, t, "Darlastic.IdentitySummary");
-    }
-
-    private static void WriteCaseEvidence(SqlConnection conn, SqlTransaction tx,
-        IReadOnlyList<RealRecord> records, Merge.Result merge,
-        Func<int, long> identityOfRoot, Func<int, int> rootOf, int runId)
-    {
-        Exec(conn, tx, "DELETE FROM Darlastic.IdentityEdge; DELETE FROM Darlastic.CaseCatalog; DELETE FROM Darlastic.CaseCategoryCount");
-
-        // ---- counts: exact, always written, even at zero -------------------------------
-        // A category with no rows this run must still report 0 rather than vanish: a missing row
-        // reads as "not measured" and a sidebar cannot tell that apart from "not present".
-        var ct = NewTable(("Category", typeof(string)), ("RunID", typeof(int)),
-            ("Total", typeof(long)), ("Sampled", typeof(int)));
-        var sampled = new Dictionary<CaseCat, int>();
-        foreach (var e in merge.Catalog)
-            foreach (var c in CaseCategories.All)
-                if ((e.Cats & c) != 0) sampled[c] = sampled.GetValueOrDefault(c) + 1;
-        foreach (var c in CaseCategories.All)
-            ct.Rows.Add(c.ToString(), runId, merge.CategoryCounts.GetValueOrDefault(c), sampled.GetValueOrDefault(c));
-        BulkInto(conn, tx, ct, "Darlastic.CaseCategoryCount");
-
-        // ---- catalog: the capped sample ------------------------------------------------
-        if (merge.Catalog.Count > 0)
-        {
-            var kt = NewTable(("PairKey", typeof(string)), ("RunID", typeof(int)), ("Score", typeof(float)),
-                ("Categories", typeof(long)), ("Flags", typeof(long)),
-                ("SourceSystemA", typeof(string)), ("SourceRecordIdA", typeof(string)),
-                ("SourceSystemB", typeof(string)), ("SourceRecordIdB", typeof(string)));
-            foreach (var e in merge.Catalog)
-            {
-                var (x, y) = Merge.CanonicalPair(records[e.A], records[e.B]);
-                kt.Rows.Add(Merge.PairKey(x, y), runId, e.Score, (long)e.Cats, (long)e.Flags,
-                    x.SourceSystem, x.SourceRecordId, y.SourceSystem, y.SourceRecordId);
-            }
-            BulkInto(conn, tx, kt, "Darlastic.CaseCatalog");
-        }
-
-        // ---- edges: how each identity was assembled ------------------------------------
-        if (merge.AutoMergeEdgeList.Count > 0)
-        {
-            var et = NewTable(("RunID", typeof(int)), ("IdentityID", typeof(long)),
-                ("SourceSystemA", typeof(string)), ("SourceRecordIdA", typeof(string)),
-                ("SourceSystemB", typeof(string)), ("SourceRecordIdB", typeof(string)),
-                ("Score", typeof(float)), ("Flags", typeof(long)));
-            foreach (var e in merge.AutoMergeEdgeList)
-            {
-                // Both endpoints are in one cluster by construction (the edge is what unioned them),
-                // so either side resolves to the same identity.
-                long identityId = identityOfRoot(rootOf(e.A));
-                var (x, y) = Merge.CanonicalPair(records[e.A], records[e.B]);
-                et.Rows.Add(runId, identityId,
-                    x.SourceSystem, x.SourceRecordId, y.SourceSystem, y.SourceRecordId, e.Score, (long)e.Flags);
-            }
-            BulkInto(conn, tx, et, "Darlastic.IdentityEdge");
-        }
-    }
-
-    /// <summary>
     /// Re-stage every projected artifact as Pending, for use after the downstream store has been
     /// purged out from under the registry.
     ///
@@ -1747,17 +1624,19 @@ public static class Registry
     }
 
     /// <summary>Read-only, no applock, no schema create — degrade like <see cref="LoadSnapshot"/>.
-    /// The scan runs lock-free against a writer that full-replaces both tables inside the resolve
-    /// tx, so a commit landing mid-scan could yield a mixed-run record set — detected by re-reading
-    /// the run stamp after the scan and retrying (review 2026-07-19).</summary>
+    /// The scan runs lock-free against a writer that changes both tables inside the resolve tx, so a
+    /// commit landing mid-scan could yield a mixed-run record set — detected by re-reading the latest
+    /// finished run after the scan and retrying (review 2026-07-19). The rows' own RunID cannot tell:
+    /// it is the run that last wrote each row.</summary>
     public static StewardQueueData LoadStewardQueue()
     {
         using var conn = new SqlConnection(ConnectionString);
         conn.Open();
         AssertTenant(conn, stampIfMissing: false);
+        const string LatestRun = "SELECT ISNULL(MAX(RunID), 0) FROM Darlastic.ResolveRun WHERE FinishedUtc IS NOT NULL";
         for (int attempt = 0; ; attempt++)
         {
-            int runBefore = Convert.ToInt32(Scalar(conn, "SELECT ISNULL(MAX(RunID), 0) FROM Darlastic.StewardRecord"));
+            int runBefore = Convert.ToInt32(Scalar(conn, LatestRun));
             var records = new List<RealRecord>();
             using (var cmd = new SqlCommand("SELECT Payload FROM Darlastic.StewardRecord ORDER BY SourceSystem, SourceRecordId", conn))
             using (var r = cmd.ExecuteReader())
@@ -1768,10 +1647,9 @@ public static class Registry
                     records.Add(rec with { Idx = records.Count });
                 }
             int pairs = Convert.ToInt32(Scalar(conn, "SELECT COUNT(*) FROM Darlastic.StewardQueue"));
-            int runId = Convert.ToInt32(Scalar(conn, "SELECT ISNULL(MAX(RunID), 0) FROM Darlastic.StewardQueue"));
-            int runAfter = Convert.ToInt32(Scalar(conn, "SELECT ISNULL(MAX(RunID), 0) FROM Darlastic.StewardRecord"));
-            if ((runBefore == runAfter && runId == runAfter) || attempt >= 3)
-                return new StewardQueueData { Records = records, PairCount = pairs, RunId = runId };
+            int runAfter = Convert.ToInt32(Scalar(conn, LatestRun));
+            if (runBefore == runAfter || attempt >= 3)
+                return new StewardQueueData { Records = records, PairCount = pairs, RunId = pairs > 0 ? runAfter : 0 };
             // a resolve committed mid-scan — re-read the now-stable state
         }
     }

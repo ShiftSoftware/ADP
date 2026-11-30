@@ -113,6 +113,10 @@ public class StewardQueueController : ControllerBase
             .Where(x => x.Active && x.Value != null && pairKeys.Contains(x.Value))
             .ToDictionaryAsync(x => x.Value!, x => x.Kind);
 
+        // The queue is the latest run's work list; a row's own RunID is the run that last wrote it.
+        int run = await db.Set<ResolveRun>().AsNoTracking()
+            .Where(r => r.FinishedUtc != null).MaxAsync(r => (int?)r.RunID) ?? 0;
+
         return Ok(new StewardQueuePageDTO
         {
             Total = total,
@@ -121,7 +125,7 @@ public class StewardQueueController : ControllerBase
             {
                 PairKey = p.PairKey,
                 Score = p.Score,
-                RunID = p.RunID,
+                RunID = run,
                 A = Side(p.SourceSystemA, p.SourceRecordIdA, records, identities, pii, options.SourceLabels),
                 B = Side(p.SourceSystemB, p.SourceRecordIdB, records, identities, pii, options.SourceLabels),
                 StandingVerdict = standing.GetValueOrDefault(p.PairKey),

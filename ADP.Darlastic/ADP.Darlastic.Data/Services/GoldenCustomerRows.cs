@@ -9,18 +9,28 @@ namespace ShiftSoftware.ADP.Darlastic.Data.Services;
 /// </summary>
 public static class GoldenCustomerRows
 {
+    /// <summary>What a refresh did: the rows the table holds, and how many it added, changed or removed.</summary>
+    public sealed record Refresh(int Rows, int Written);
+
     /// <summary>
-    /// Refill the table from the registry, in one transaction. Returns the number of rows it now holds. Runs
-    /// without a command timeout (15 to 40 s at ~960K goldens); the context's own timeout is put back after.
+    /// Bring the table to what the registry holds, writing only the rows that differ
+    /// (<see cref="DarlasticViews.UpdateGoldenCustomerRowsSql"/>). Returns the number of rows it now holds. Runs
+    /// without a command timeout (it unpacks every golden payload: seconds at ~960K goldens); the context's own
+    /// timeout is put back after.
     /// </summary>
-    public static async Task<int> RefreshAsync(DbContext db, string schema = "Darlastic", CancellationToken ct = default)
+    public static async Task<int> RefreshAsync(DbContext db, string schema = "Darlastic", CancellationToken ct = default) =>
+        (await UpdateAsync(db, schema, ct)).Rows;
+
+    /// <summary><see cref="RefreshAsync"/>, also saying how many rows it wrote or removed.</summary>
+    public static async Task<Refresh> UpdateAsync(DbContext db, string schema = "Darlastic", CancellationToken ct = default)
     {
         var timeout = db.Database.GetCommandTimeout();
         db.Database.SetCommandTimeout(0);
         try
         {
-            await db.Database.ExecuteSqlRawAsync(DarlasticViews.RefreshGoldenCustomerRowsSql(schema), ct);
-            return await db.Database.SqlQueryRaw<int>($"SELECT COUNT(*) AS Value FROM [{schema}].[GoldenCustomerRow]").SingleAsync(ct);
+            int written = await db.Database.ExecuteSqlRawAsync(DarlasticViews.UpdateGoldenCustomerRowsSql(schema), ct);
+            int rows = await db.Database.SqlQueryRaw<int>($"SELECT COUNT(*) AS Value FROM [{schema}].[GoldenCustomerRow]").SingleAsync(ct);
+            return new Refresh(rows, Math.Max(written, 0));
         }
         finally
         {

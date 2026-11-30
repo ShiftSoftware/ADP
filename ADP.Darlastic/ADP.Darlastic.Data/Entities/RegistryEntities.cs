@@ -86,15 +86,22 @@ public class StewardDecision
 }
 
 /// <summary>
-/// A candidate pair the engine could not decide — the steward's work list. Rewritten wholesale on
-/// every resolve (it is derived state, not a ledger), so it carries no history of its own; a
+/// A candidate pair the engine could not decide — the steward's work list. Every resolve sets it to
+/// the pairs its walk queued (it is derived state, not a ledger), so it carries no history of its own; a
 /// steward's verdict lands in <see cref="AuditEntry"/> and, when it constrains the engine, in
 /// <see cref="StewardDecision"/>.
+///
+/// <para>In this and the other derived tables (<see cref="StewardRecord"/>, <see cref="IdentityEdge"/>,
+/// <see cref="CaseCatalogEntry"/>, <see cref="CaseCategoryCount"/>, <see cref="IdentitySummary"/>) a resolve
+/// writes only the rows that differ, so <c>RunID</c> is the run that last wrote the row, not the latest run:
+/// that is the latest finished <see cref="ResolveRun"/>.</para>
 /// </summary>
 public class StewardQueueEntry
 {
     /// <summary>"src:id~src:id" in canonical order — the same key the case browser audits against.</summary>
     public string PairKey { get; set; } = default!;
+
+    /// <summary>The run that last wrote this row.</summary>
     public int RunID { get; set; }
     public float Score { get; set; }
     public string SourceSystemA { get; set; } = default!;
@@ -104,14 +111,20 @@ public class StewardQueueEntry
 }
 
 /// <summary>
-/// The normalized record behind a queued or catalogued pair, stored as JSON so a browsing surface
-/// can render the evidence without re-reading (or re-normalizing) the source systems. Rewritten
-/// with the queue and catalog.
+/// The normalized record behind a queued or catalogued pair (every record, for a run with per-golden
+/// evidence), stored as JSON so a browsing surface can render the evidence without re-reading (or
+/// re-normalizing) the source systems. Kept equal to each run with the queue and catalog.
+///
+/// <para>The payload's <c>Idx</c> is the number a browsing surface knows the record by: unique among the
+/// staged records, given when the record is first staged and kept while it stays staged (so a record that
+/// moves in a run's feed order is not rewritten for that alone).</para>
 /// </summary>
 public class StewardRecord
 {
     public string SourceSystem { get; set; } = default!;
     public string SourceRecordId { get; set; } = default!;
+
+    /// <summary>The run that last wrote this row.</summary>
     public int RunID { get; set; }
     public string Payload { get; set; } = default!;
 }
@@ -122,13 +135,17 @@ public class StewardRecord
 /// that a record BELONGS to an identity (<see cref="SourceProfile"/>) but never WHY, leaving
 /// "how was this identity assembled" unanswerable by any query.
 ///
-/// <para>Derived state, rewritten wholesale each resolve. Corroborating edges (both records already
+/// <para>Derived state, kept equal to each resolve. Corroborating edges (both records already
 /// joined via a third) are kept deliberately: how strongly a cluster is held together is evidence a
 /// steward reads before splitting it.</para>
 /// </summary>
 public class IdentityEdge
 {
+    /// <summary>The edge's row number: kept while the edge stays, given in the run's edge order to new edges.
+    /// Not an order to read edges in.</summary>
     public long EdgeID { get; set; }
+
+    /// <summary>The run that last wrote this row.</summary>
     public int RunID { get; set; }
 
     /// <summary>The identity both records belong to after this run — the grouping key for
@@ -150,7 +167,7 @@ public class IdentityEdge
 /// <summary>
 /// A capped, browsable sample of decision-relevant pairs per category. The companion to
 /// <see cref="CaseCategoryCount"/>: counts say how big a category is, these let a human look inside
-/// it. Rewritten wholesale each resolve.
+/// it. Kept equal to each resolve; <c>RunID</c> is the run that last wrote the row.
 ///
 /// <para>Sampled first-encountered in the resolve's deterministic block order — reproducible
 /// run-to-run (the zero-delta acceptance depends on that) but biased by blocking, so it is a
@@ -189,11 +206,13 @@ public class CaseCatalogEntry
 /// with per-golden evidence writes a row for EVERY identity instead, which is what a one-row-per-
 /// golden customer list reads.</para>
 ///
-/// <para>Derived state, rewritten wholesale each resolve.</para>
+/// <para>Derived state, kept equal to each resolve.</para>
 /// </summary>
 public class IdentitySummary
 {
     public long IdentityID { get; set; }
+
+    /// <summary>The run that last wrote this row.</summary>
     public int RunID { get; set; }
 
     public int MemberCount { get; set; }
@@ -296,6 +315,8 @@ public class CaseCategoryCount
 {
     /// <summary>The <c>CaseCat</c> member name — stable, readable, and what a sidebar keys on.</summary>
     public string Category { get; set; } = default!;
+
+    /// <summary>The run that last wrote this row.</summary>
     public int RunID { get; set; }
 
     /// <summary>How many pairs in the whole corpus carry this category.</summary>

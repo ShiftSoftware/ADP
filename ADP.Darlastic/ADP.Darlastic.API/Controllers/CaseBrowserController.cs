@@ -102,7 +102,10 @@ public class CaseBrowserController : ControllerBase
         if (Denied(write: false)) return Forbid();
 
         var counts = await db.Set<CaseCategoryCount>().AsNoTracking().ToListAsync(ct);
-        var run = counts.Count > 0 ? counts.Max(c => c.RunID) : 0;
+        // The latest run's view; a count row's own RunID is the run that last wrote it.
+        var run = counts.Count > 0
+            ? await db.Set<ResolveRun>().AsNoTracking().Where(r => r.FinishedUtc != null).MaxAsync(r => (int?)r.RunID, ct) ?? 0
+            : 0;
 
         var dto = new CaseSummaryDTO
         {

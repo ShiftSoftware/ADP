@@ -27,10 +27,24 @@ public sealed class RegistryRunWarmup(ShiftDbContext db, IOptions<DarlasticApiOp
     /// exception's type and the rest are still read: the first request that needs it reads it, as without a
     /// warm-up. A cancellation is passed on.
     /// </summary>
-    public async Task<IReadOnlyList<string>> WarmAsync(CancellationToken ct = default)
+    public Task<IReadOnlyList<string>> WarmAsync(CancellationToken ct = default) => WarmAsync(latestRunChangedNothing: false, ct);
+
+    /// <summary>
+    /// <see cref="WarmAsync(CancellationToken)"/>, for a host that knows whether the latest finished run changed
+    /// anything these values read: the summary's tables, the staged records, the identity summaries, the profiles and
+    /// identities, and the rows of the <c>GoldenCustomer</c> view. When it changed nothing
+    /// (<paramref name="latestRunChangedNothing"/>), the values read for the run before it are kept for it instead of
+    /// read again.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> WarmAsync(bool latestRunChangedNothing, CancellationToken ct = default)
     {
         var o = options.Value;
         var notes = new List<string>();
+        if (latestRunChangedNothing)
+        {
+            int kept = await cache.CarryForwardAsync(db, ct);
+            if (kept > 0) notes.Add(string.Create(CultureInfo.InvariantCulture, $"kept from the previous run: {kept} values"));
+        }
 
         async Task Step(string name, Func<Task<string>> read)
         {

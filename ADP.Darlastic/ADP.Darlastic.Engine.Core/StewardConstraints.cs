@@ -8,8 +8,8 @@ namespace ShiftSoftware.ADP.Darlastic.Engine;
 ///
 /// <para>This is the piece that makes the steward queue a LOOP rather than a logbook. Without it a
 /// steward's verdict lands in <c>AuditEntry</c> and nothing else: the next resolve re-derives the
-/// identical pair from the same sources and re-queues it, forever, because
-/// <c>WriteStewardQueue</c> replaces the queue wholesale every run. A queue that re-asks a question
+/// identical pair from the same sources and re-queues it, forever, because every run sets the
+/// queue to the pairs its walk queued. A queue that re-asks a question
 /// the steward already answered is precisely the automation-complacency failure the queue-hygiene
 /// principle warns about — so replay is a correctness requirement of the steward surface, not a
 /// later refinement of it.</para>

@@ -74,6 +74,33 @@ public static class DarlasticViews
         COMMIT TRANSACTION;
         """;
 
+    /// <summary>
+    /// Bring the rows table to what the registry holds, writing only rows that differ: one statement, so readers
+    /// under row versioning see the previous rows or the new ones, and a refresh that finds nothing changed writes
+    /// nothing. Values compare as stored bytes (a change of case or of trailing spaces is a change). The result
+    /// equals <see cref="RefreshGoldenCustomerRowsSql"/>'s.
+    /// </summary>
+    public static string UpdateGoldenCustomerRowsSql(string schema = "Darlastic") => $"""
+        SET XACT_ABORT ON;
+        MERGE [{schema}].[GoldenCustomerRow] WITH (HOLDLOCK) AS t
+        USING (
+        {GoldenCustomerSelect(schema)}
+        ) AS s
+        ON t.ID = s.ID
+        WHEN MATCHED AND EXISTS (
+            SELECT CAST(s.FullName AS varbinary(2048)), CAST(s.Phone AS varbinary(2048)), CAST(s.City AS varbinary(2048)),
+                   CAST(s.IDNumber AS varbinary(2048)), CAST(s.Email AS varbinary(2048)), s.SourceCount
+            EXCEPT
+            SELECT CAST(t.FullName AS varbinary(2048)), CAST(t.Phone AS varbinary(2048)), CAST(t.City AS varbinary(2048)),
+                   CAST(t.IDNumber AS varbinary(2048)), CAST(t.Email AS varbinary(2048)), t.SourceCount)
+            THEN UPDATE SET FullName = s.FullName, Phone = s.Phone, City = s.City, IDNumber = s.IDNumber, Email = s.Email,
+                            SourceCount = s.SourceCount
+        WHEN NOT MATCHED BY TARGET THEN
+            INSERT (ID, FullName, Phone, City, IDNumber, Email, SourceCount)
+            VALUES (s.ID, s.FullName, s.Phone, s.City, s.IDNumber, s.Email, s.SourceCount)
+        WHEN NOT MATCHED BY SOURCE THEN DELETE;
+        """;
+
     /// <summary>Point the view at the rows table (same name, same columns).</summary>
     public static string GoldenCustomerOverRowsSql(string schema = "Darlastic") => $"""
         CREATE OR ALTER VIEW [{schema}].[GoldenCustomer] AS

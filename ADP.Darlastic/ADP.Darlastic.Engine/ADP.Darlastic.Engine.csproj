@@ -26,6 +26,10 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<InternalsVisibleTo Include="ADP.Darlastic.Engine.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<ProjectReference Include="..\ADP.Darlastic.Shared\ADP.Darlastic.Shared.csproj" />
 		<ProjectReference Include="..\ADP.Darlastic.Engine.Core\ADP.Darlastic.Engine.Core.csproj" />
 	</ItemGroup>

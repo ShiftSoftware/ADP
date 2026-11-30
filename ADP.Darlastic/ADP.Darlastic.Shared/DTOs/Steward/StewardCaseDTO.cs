@@ -25,8 +25,8 @@ public class StewardCaseDTO
     /// <summary>The engine's confidence, staged by the resolve that queued this pair.</summary>
     public float Score { get; set; }
 
-    /// <summary>The resolve run that queued it. The queue is replaced wholesale every run, so this
-    /// is always the latest run — surfaced so a steward can tell how fresh the work list is.</summary>
+    /// <summary>The latest finished resolve run, which the queue is the work list of — surfaced so a
+    /// steward can tell how fresh the work list is.</summary>
     public int RunID { get; set; }
 
     public StewardCaseRecordDTO? A { get; set; }

@@ -47,6 +47,30 @@ public sealed class RegistryRunCache
         }
     }
 
+    /// <summary>
+    /// Keeps the values held for the run before the latest finished one as the latest run's values, for a caller that
+    /// knows the latest run changed nothing they read. Values held for any other run are left to be read again.
+    /// Returns how many were kept.
+    /// </summary>
+    internal async Task<int> CarryForwardAsync(ShiftDbContext db, CancellationToken ct)
+    {
+        var lastTwo = await db.Set<ResolveRun>().AsNoTracking()
+            .Where(r => r.FinishedUtc != null)
+            .OrderByDescending(r => r.RunID)
+            .Select(r => new { r.RunID, r.FinishedUtc })
+            .Take(2)
+            .ToListAsync(ct);
+        if (lastTwo.Count < 2) return 0;
+        string latest = RunKey(lastTwo[0].RunID, lastTwo[0].FinishedUtc), previous = RunKey(lastTwo[1].RunID, lastTwo[1].FinishedUtc);
+        string registry = db.Database.IsRelational() ? db.Database.GetConnectionString() ?? "" : "";
+
+        int kept = 0;
+        foreach (var (key, entry) in entries)
+            if (key.Registry == registry && entry.Run == previous && entries.TryUpdate(key, entry with { Run = latest }, entry))
+                kept++;
+        return kept;
+    }
+
     private static async Task<string> LatestRunAsync(ShiftDbContext db, CancellationToken ct)
     {
         var last = await db.Set<ResolveRun>().AsNoTracking()
@@ -54,6 +78,8 @@ public sealed class RegistryRunCache
             .OrderByDescending(r => r.RunID)
             .Select(r => new { r.RunID, r.FinishedUtc })
             .FirstOrDefaultAsync(ct);
-        return last is null ? "none" : $"{last.RunID}@{last.FinishedUtc:O}";
+        return last is null ? "none" : RunKey(last.RunID, last.FinishedUtc);
     }
+
+    private static string RunKey(int run, DateTime? finishedUtc) => $"{run}@{finishedUtc:O}";
 }
