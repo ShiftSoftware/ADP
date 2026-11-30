@@ -38,7 +38,7 @@ public enum SnapshotResidency
 /// restart that turns replication ON — the pump then drains an empty table every cycle,
 /// reporting clean, while the owed rows sit in the published copy indefinitely. The loop
 /// compares this recorded count against the live configuration each cycle and warns loudly.
-/// Null means the deferring manifest carried no count (no Cosmos family) — nothing can be
+/// Null means the deferring manifest carried no count (no destination) — nothing can be
 /// owed, so the warning never fires on it.</para>
 /// </summary>
 internal sealed record DeferredTableRecord(

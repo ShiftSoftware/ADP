@@ -165,23 +165,45 @@ public sealed class SnapshotSource
     /// Sources sharing a table must reference the SAME families list instance — the pump
     /// runs per table, and mappings resolve per-scope values (CompanyID etc.) from
     /// <see cref="DirtyRow.SourceScope"/>, never from per-source closures.
+    /// Set this or <see cref="Destination"/>, not both.
     /// </summary>
     public IReadOnlyList<CosmosFamilyMapping>? Families { get; init; }
+
+    /// <summary>
+    /// Where this source's TABLE replicates when it is not Cosmos: a destination the host
+    /// implements. Null for snapshot-only tables and for Cosmos tables, which set
+    /// <see cref="Families"/> instead. Sources sharing a table must reference the SAME instance.
+    /// </summary>
+    public IReplicationDestination? Destination { get; init; }
 
     /// <summary>Dirty rows, or distinct aggregate keys for grouped mappings, per pump batch.</summary>
     public int ReplicationBatchSize { get; init; } = 1000;
 
     /// <summary>
-    /// Maximum rows or aggregate groups from this table concurrently performing Cosmos I/O. DuckDB
+    /// Maximum rows or aggregate groups from this table being sent at the same time. DuckDB
     /// bookkeeping remains serialized by the pump owner. Default 1 is compatibility mode.
     /// </summary>
     public int ReplicationMaxInFlightRows { get; init; } = 1;
 
     /// <summary>
+    /// How long this table's pump may run in one cycle. When it is reached the pump admits no more
+    /// rows; rows already being sent finish, and the rest wait for the next cycle. Null = no limit,
+    /// which leaves only the agent's <see cref="SnapshotAgentOptions.MaxPumpBatchesPerCycle"/>. For a
+    /// slow destination, so it cannot hold the cycle that every other table shares. Sources sharing
+    /// a table must agree.
+    /// </summary>
+    public TimeSpan? ReplicationTimeLimit { get; init; }
+
+    /// <summary>
     /// False keeps this table's pump OFF while the mappings stay wired (recon can still use
     /// them) — the migration posture for a family whose Cosmos documents the INCUMBENT still
-    /// owns: pumping it would double-write. Flip per family at its cutover. Sources sharing
-    /// a table must agree (validated by the registry).
+    /// owns: pumping it would double-write. Flip per family at its cutover.
+    ///
+    /// <para>Sources sharing a table must agree, with one exception: when the table has a
+    /// <see cref="Destination"/> and every source of the table has a <see cref="SourceScope"/>, they
+    /// may differ, and then this switches only the source's own scope. The pump reads only rows whose
+    /// scope belongs to a source that is on; rows of a scope that is off stay queued and are not
+    /// read. That is how a destination is turned on one dealer at a time.</para>
     /// </summary>
     public bool ReplicationEnabled { get; init; } = true;
 

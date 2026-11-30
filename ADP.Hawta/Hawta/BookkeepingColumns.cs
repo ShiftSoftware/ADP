@@ -8,6 +8,13 @@ namespace ShiftSoftware.ADP.Hawta;
 /// the <c>_ReplicationModified</c> of the document-affecting row version that was pushed —
 /// never wall clock. <c>_LastModified</c> remains the truthful stamp for any stored source change.
 ///
+/// <para><c>_ReplicationStamp</c> belongs to the table's destination: the pump stores what the
+/// destination returns and never reads it. <c>_ReplicatedAt</c> is written only by the pump, with
+/// its own clock, when a row is recorded as replicated. A forced pass
+/// (<see cref="SnapshotStore.ForceReplication"/>) re-queues rows by setting
+/// <c>_LastReplicationDate</c> to NULL, as a manual re-queue does; what makes them forced is the
+/// pass recorded in <c>meta.ReplicationForcedPasses</c>, not a value in the row.</para>
+///
 /// <para>The downstream incremental-ingestion contract adds only <c>_ChangeSequence</c>, a
 /// store-wide durable increasing version number, and <c>_ChangeRecordedAt</c>, when Hawta accepted
 /// that version. Source ownership and key semantics are published once in the manifest catalog,

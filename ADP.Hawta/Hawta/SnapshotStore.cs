@@ -279,6 +279,20 @@ public sealed class SnapshotStore : IDisposable
             )
             """);
 
+        // The forced passes in force (ForceReplication): one row per table and scope, a null scope
+        // meaning every scope. Local to this write DB and never published: a destination asks for its
+        // passes every cycle, so a fresh write DB gets them back before its first drain. Additive on
+        // the same terms as meta.CycleRuns below: no version gate, no forced cold-start rebuild.
+        Execute(
+            """
+            CREATE TABLE IF NOT EXISTS meta.ReplicationForcedPasses (
+                "TargetTable" VARCHAR NOT NULL,
+                "SourceScope" VARCHAR,
+                "NotReplicatedSince" TIMESTAMP NOT NULL,
+                "RequestedAt" TIMESTAMP NOT NULL
+            )
+            """);
+
         Execute(
             """
             CREATE TABLE IF NOT EXISTS meta.PublishRuns (
@@ -1142,6 +1156,150 @@ public sealed class SnapshotStore : IDisposable
         AND "{BookkeepingColumns.ReplicationAttempts}" < {MaxReplicationAttempts}
         """;
 
+    // ---- Forced passes ------------------------------------------------------------------------
+    // A forced pass sends rows again even when nothing changed (a nightly full). It does two
+    // things. It puts the scope's clean rows back in the queue the same way an operator re-queues
+    // a table by hand: _LastReplicationDate = NULL, stamps kept. And it records the pass in
+    // meta.ReplicationForcedPasses, which is what makes those rows "forced": a queued row of the
+    // pass's scope that has not been through the pump since the pass's time. A successful outcome
+    // sets _ReplicatedAt to now, so the row stops being forced by itself.
+    //
+    // The pass is not kept in the row on purpose. A row's watermark can hold any value a source
+    // gave (dates of year 1 exist in production), so no special watermark value could mark a row
+    // safely; and _ReplicatedAt also orders a group's stamps. The meta table is local to the write
+    // database: after a restart the queued rows come back from the publish, and the destination,
+    // which asks for its passes every cycle, records the pass again before the next drain.
+
+    private HashSet<string>? tablesWithForcedPasses;
+
+    private HashSet<string> TablesWithForcedPasses()
+    {
+        if (tablesWithForcedPasses is not null)
+            return tablesWithForcedPasses;
+
+        var tables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT DISTINCT \"TargetTable\" FROM meta.ReplicationForcedPasses";
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+            tables.Add(reader.GetString(0));
+
+        return tablesWithForcedPasses = tables;
+    }
+
+    /// <summary>
+    /// The forced column of a queue read, or nothing when the table has no forced pass: then the
+    /// read is exactly the query it always was, and every row reads as not forced.
+    /// </summary>
+    private string ForcedColumn(SnapshotTableDefinition table, string alias) =>
+        TablesWithForcedPasses().Contains(table.Name)
+            ? $", (NOT {alias}\"{BookkeepingColumns.Deleted}\" AND EXISTS (SELECT 1 FROM meta.ReplicationForcedPasses AS p" +
+              $" WHERE p.\"TargetTable\" = '{table.Name.Replace("'", "''")}'" +
+              $" AND (p.\"SourceScope\" IS NULL OR lower(p.\"SourceScope\") = lower({alias}\"{BookkeepingColumns.SourceScope}\"))" +
+              $" AND ({alias}\"{BookkeepingColumns.ReplicatedAt}\" IS NULL" +
+              $" OR {alias}\"{BookkeepingColumns.ReplicatedAt}\" < p.\"NotReplicatedSince\"))) AS \"hawta$forced\""
+            : string.Empty;
+
+    /// <summary>
+    /// A forced pass: every live row of <paramref name="sourceScope"/> (null = every scope) that has
+    /// not been through the pump since <paramref name="notReplicatedSince"/> is sent again,
+    /// even if it did not change (<see cref="DirtyRow.Forced"/>). Clean rows go back in the queue;
+    /// stamps are kept, so the destination still knows what it sent before. Tombstones and parked
+    /// rows (past the attempt limit) are left alone. The pass replaces any earlier pass for the same
+    /// table and scope. Asking again with the same time changes nothing and costs one small query, so
+    /// a caller can repeat it every cycle, and after a restart. Returns the number of rows put back in
+    /// the queue. Like every write here, run it under the write gate, on the thread that owns the
+    /// store: normally the agent loop does, for the passes a destination asks for.
+    /// </summary>
+    public int ForceReplication(SnapshotTableDefinition table, string? sourceScope, DateTimeOffset notReplicatedSince)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+        if (sourceScope is not null && string.IsNullOrWhiteSpace(sourceScope))
+            throw new ArgumentException("A scope must be non-blank when present; use null for every scope.", nameof(sourceScope));
+
+        var since = notReplicatedSince.UtcDateTime;
+
+        // The same pass is already in force: its rows were queued when it was recorded, and a row is
+        // forced until the pump has recorded it after that time.
+        if (TablesWithForcedPasses().Contains(table.Name)
+            && Convert.ToInt64(ExecuteScalar(
+                """
+                SELECT count(*) FROM meta.ReplicationForcedPasses
+                WHERE "TargetTable" = ? AND lower("SourceScope") IS NOT DISTINCT FROM lower(?)
+                  AND "NotReplicatedSince" = ?
+                """,
+                table.Name, sourceScope, since)) > 0)
+        {
+            return 0;
+        }
+
+        var requeueParameters = new List<object?> { since };
+        if (sourceScope is not null)
+            requeueParameters.Add(sourceScope);
+
+        using var transaction = connection.BeginTransaction();
+        try
+        {
+            Execute(
+                transaction,
+                """
+                DELETE FROM meta.ReplicationForcedPasses
+                WHERE "TargetTable" = ? AND lower("SourceScope") IS NOT DISTINCT FROM lower(?)
+                """,
+                table.Name, sourceScope);
+            Execute(
+                transaction,
+                "INSERT INTO meta.ReplicationForcedPasses VALUES (?, ?, ?, ?)",
+                table.Name, sourceScope, since, DateTime.UtcNow);
+
+            var requeued = Execute(
+                transaction,
+                $"""
+                UPDATE {table.QualifiedName}
+                SET "{BookkeepingColumns.LastReplicationDate}" = NULL
+                WHERE "{BookkeepingColumns.Deleted}" = false
+                  AND "{BookkeepingColumns.ReplicationAttempts}" < {MaxReplicationAttempts}
+                  AND "{BookkeepingColumns.LastReplicationDate}" >= "{BookkeepingColumns.ReplicationModified}"
+                  AND ("{BookkeepingColumns.ReplicatedAt}" IS NULL OR "{BookkeepingColumns.ReplicatedAt}" < ?)
+                  {(sourceScope is null ? "" : $"AND lower(\"{BookkeepingColumns.SourceScope}\") = lower(?)")}
+                """,
+                requeueParameters.ToArray());
+
+            transaction.Commit();
+            TablesWithForcedPasses().Add(table.Name);
+            return requeued;
+        }
+        catch
+        {
+            transaction.Rollback();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Ends the forced passes of a table: for one scope, or every pass of the table when
+    /// <paramref name="sourceScope"/> is null. Rows the passes put in the queue stay queued and are
+    /// planned as ordinary rows. Returns the number of passes removed.
+    /// </summary>
+    public int CancelForcedReplication(SnapshotTableDefinition table, string? sourceScope = null)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+
+        var removed = Execute(
+            """
+            DELETE FROM meta.ReplicationForcedPasses
+            WHERE "TargetTable" = ? AND (? IS NULL OR lower("SourceScope") IS NOT DISTINCT FROM lower(?))
+            """,
+            table.Name, sourceScope, sourceScope);
+
+        var remaining = Convert.ToInt64(ExecuteScalar(
+            "SELECT count(*) FROM meta.ReplicationForcedPasses WHERE \"TargetTable\" = ?", table.Name));
+        if (remaining == 0)
+            TablesWithForcedPasses().Remove(table.Name);
+
+        return removed;
+    }
+
     /// <summary>Loads a batch of dirty rows, capturing each row's <c>_ReplicationModified</c> at load time.</summary>
     public IReadOnlyList<DirtyRow> ReadDirtyRows(SnapshotTableDefinition table, int limit = 1000) =>
         ReadDirtyRows(table, afterPrimaryKey: null, limit);
@@ -1151,26 +1309,55 @@ public sealed class SnapshotStore : IDisposable
     /// <paramref name="afterPrimaryKey"/>. This is how a DRY-RUN covers the entire dirty set —
     /// dry-runs stamp nothing, so limit-only reads would return the same batch forever.
     /// </summary>
-    public IReadOnlyList<DirtyRow> ReadDirtyRows(SnapshotTableDefinition table, string? afterPrimaryKey, int limit)
+    public IReadOnlyList<DirtyRow> ReadDirtyRows(SnapshotTableDefinition table, string? afterPrimaryKey, int limit) =>
+        ReadDirtyRows(table, afterPrimaryKey, limit, scopes: null);
+
+    /// <summary>
+    /// The same read, limited to rows whose <c>_SourceScope</c> is one of <paramref name="scopes"/>.
+    /// Null reads every scope; an empty list reads nothing. This is how a scope that is switched
+    /// off stays queued without being read.
+    /// </summary>
+    public IReadOnlyList<DirtyRow> ReadDirtyRows(
+        SnapshotTableDefinition table,
+        string? afterPrimaryKey,
+        int limit,
+        IReadOnlyCollection<string>? scopes)
     {
         var rows = new List<DirtyRow>();
+        var parameters = new List<object?>();
+        if (afterPrimaryKey is not null)
+            parameters.Add(afterPrimaryKey);
 
+        // Scopes compare without case, as the registry compares them: two sources of one table
+        // can never own scopes that differ only by case.
+        var scopeFilter = string.Empty;
+        if (scopes is not null)
+        {
+            scopeFilter = scopes.Count == 0
+                ? "AND false"
+                : $"AND lower(\"{BookkeepingColumns.SourceScope}\") IN ({string.Join(", ", scopes.Select(_ => "lower(?)"))})";
+            parameters.AddRange(scopes);
+        }
+
+        var forcedColumn = ForcedColumn(table, alias: "");
         using var command = connection.CreateCommand();
         command.CommandText =
             $"""
             SELECT "{BookkeepingColumns.PrimaryKey}", "{BookkeepingColumns.ReplicationModified}",
                    "{BookkeepingColumns.Deleted}", "{BookkeepingColumns.ReplicationStamp}",
                    "{BookkeepingColumns.SourceScope}", "{BookkeepingColumns.ReplicatedAt}",
-                   {table.QuotedColumnList}
+                   {table.QuotedColumnList}{forcedColumn}
             FROM {table.QualifiedName}
             WHERE {DirtyPredicate}
               {(afterPrimaryKey is null ? "" : $"AND \"{BookkeepingColumns.PrimaryKey}\" > ?")}
+              {scopeFilter}
             ORDER BY "{BookkeepingColumns.PrimaryKey}"
             LIMIT {limit}
             """;
-        AddParameters(command, afterPrimaryKey is null ? [] : [afterPrimaryKey]);
+        AddParameters(command, parameters.ToArray());
 
         using var reader = command.ExecuteReader();
+        var forcedOrdinal = forcedColumn.Length == 0 ? -1 : table.Columns.Count + 6;
         while (reader.Read())
         {
             var values = new Dictionary<string, object?>(table.Columns.Count);
@@ -1192,7 +1379,8 @@ public sealed class SnapshotStore : IDisposable
                 SourceScope: reader.IsDBNull(4) ? null : reader.GetString(4),
                 ReplicatedAt: reader.IsDBNull(5)
                     ? null
-                    : DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc)));
+                    : DateTime.SpecifyKind(reader.GetDateTime(5), DateTimeKind.Utc),
+                Forced: forcedOrdinal >= 0 && reader.GetBoolean(forcedOrdinal)));
         }
 
         return rows;
@@ -1249,6 +1437,7 @@ public sealed class SnapshotStore : IDisposable
             key => key,
             key => new List<ReplicationGroupSourceRow>(),
             StringComparer.Ordinal);
+        var forcedColumn = ForcedColumn(table, alias: "t.");
 
         using (var command = connection.CreateCommand())
         {
@@ -1263,7 +1452,7 @@ public sealed class SnapshotStore : IDisposable
                        t."{BookkeepingColumns.SourceScope}",
                        t."{BookkeepingColumns.ReplicatedAt}",
                        ({DirtyPredicate}) AS "hawta$dirty",
-                       {string.Join(", ", table.Columns.Select(column => $"t.\"{column.Name}\""))}
+                       {string.Join(", ", table.Columns.Select(column => $"t.\"{column.Name}\""))}{forcedColumn}
                 FROM {table.QualifiedName} AS t
                 JOIN "hawta$selected" AS selected
                   ON selected."GroupKey" = {groupExpression}
@@ -1273,6 +1462,7 @@ public sealed class SnapshotStore : IDisposable
             AddParameters(command, groupKeys.Cast<object?>().ToArray());
 
             using var reader = command.ExecuteReader();
+            var forcedOrdinal = forcedColumn.Length == 0 ? -1 : table.Columns.Count + 8;
             while (reader.Read())
             {
                 var values = new Dictionary<string, object?>(table.Columns.Count);
@@ -1292,7 +1482,8 @@ public sealed class SnapshotStore : IDisposable
                     SourceScope: reader.IsDBNull(5) ? null : reader.GetString(5),
                     ReplicatedAt: reader.IsDBNull(6)
                         ? null
-                        : DateTime.SpecifyKind(reader.GetDateTime(6), DateTimeKind.Utc));
+                        : DateTime.SpecifyKind(reader.GetDateTime(6), DateTimeKind.Utc),
+                    Forced: forcedOrdinal >= 0 && reader.GetBoolean(forcedOrdinal));
                 groups[groupKey].Add(new ReplicationGroupSourceRow(row, Dirty: reader.GetBoolean(7)));
             }
         }
@@ -1548,13 +1739,14 @@ public sealed class SnapshotStore : IDisposable
         SnapshotTableDefinition table,
         IReadOnlyList<ReplicationStateOutcome> outcomes)
     {
-        // AttemptCost is 0 for a throttled failure and 1 for everything else. Throttling is
-        // the service applying backpressure, not the row being poison — a sustained burst
-        // (the cutover's initial drain is exactly one) can outlast the SDK's own retry layer,
-        // and if every surfaced 429 burned an attempt, rows would dead-letter for merely
-        // queueing. The error still lands in the ledger so an operator sees WHY the row is
-        // waiting; the row stays dirty and retries next drain, forever if need be — the
-        // attempt limit exists to stop deterministic per-row failures, and a 429 is never one.
+        // AttemptCost is 0 for a failure that is the service's fault and 1 for everything else.
+        // For Cosmos only throttling counts as the service's fault: it is backpressure, not the
+        // row being poison — a sustained burst (the cutover's initial drain is exactly one) can
+        // outlast the SDK's own retry layer, and if every surfaced 429 burned an attempt, rows
+        // would dead-letter for merely queueing. Another destination also counts its timeouts,
+        // server errors and outages there. The error still lands in the ledger so an operator
+        // sees WHY the row is waiting; the row stays dirty and retries next drain, forever if
+        // need be — the attempt limit exists to stop failures of the row itself.
         var values = string.Join(", ", outcomes.Select(_ =>
             "(CAST(? AS VARCHAR), CAST(? AS TIMESTAMP), CAST(? AS VARCHAR), CAST(? AS INTEGER))"));
         var parameters = new List<object?>(outcomes.Count * 4);
@@ -1563,7 +1755,7 @@ public sealed class SnapshotStore : IDisposable
             parameters.Add(outcome.PrimaryKey);
             parameters.Add(AsUtc(outcome.CapturedLastModified));
             parameters.Add(outcome.Error);
-            parameters.Add(outcome.ThrottledFailure ? 0 : 1);
+            parameters.Add(outcome.Fault == ReplicationFault.Service ? 0 : 1);
         }
 
         Execute(
@@ -1657,6 +1849,9 @@ public sealed class SnapshotStore : IDisposable
 /// <param name="SourceScope">The row's <c>_SourceScope</c> — how a mapping shared across
 /// per-scope sources (e.g. one table fed by eight dealers) resolves scope-specific values
 /// like CompanyID. Null when the table has a single unscoped universe.</param>
+/// <param name="Forced">True when a forced pass covers the row
+/// (<see cref="SnapshotStore.ForceReplication"/>) and the row has not been through the pump since
+/// the pass's time: its destination should send it even if it did not change.</param>
 public sealed record DirtyRow(
     string PrimaryKey,
     DateTime CapturedLastModified,
@@ -1664,7 +1859,8 @@ public sealed record DirtyRow(
     string? ReplicationStamp,
     IReadOnlyDictionary<string, object?> Values,
     string? SourceScope = null,
-    DateTime? ReplicatedAt = null);
+    DateTime? ReplicatedAt = null,
+    bool Forced = false);
 
 /// <summary>A full-scan row for recon: bookkeeping state plus source values, dirty or not.</summary>
 public sealed record SnapshotRow(

@@ -20,6 +20,7 @@ public sealed class SourceRegistry
         byKey = new Dictionary<string, SnapshotSource>(StringComparer.OrdinalIgnoreCase);
         var tablesByName = new Dictionary<string, SnapshotTableDefinition>(StringComparer.OrdinalIgnoreCase);
         var familiesByTable = new Dictionary<string, IReadOnlyList<CosmosFamilyMapping>?>(StringComparer.OrdinalIgnoreCase);
+        var destinationsByTable = new Dictionary<string, IReplicationDestination?>(StringComparer.OrdinalIgnoreCase);
         var tables = new List<SnapshotTableDefinition>();
 
         foreach (var source in Sources)
@@ -83,6 +84,16 @@ public sealed class SourceRegistry
                     $"Source '{source.Key}': replication max in-flight rows must be positive.",
                     nameof(sources));
 
+            if (source.ReplicationTimeLimit is { } timeLimit && timeLimit <= TimeSpan.Zero)
+                throw new ArgumentException(
+                    $"Source '{source.Key}': the replication time limit must be positive when set.",
+                    nameof(sources));
+
+            if (source.Families is not null && source.Destination is not null)
+                throw new ArgumentException(
+                    $"Source '{source.Key}': set Families (Cosmos) or Destination, not both.",
+                    nameof(sources));
+
             if (tablesByName.TryGetValue(source.Table.Name, out var existingTable))
             {
                 // Same table from several sources (per-dealer scopes): one definition
@@ -102,13 +113,29 @@ public sealed class SourceRegistry
                         "values from DirtyRow.SourceScope).",
                         nameof(sources));
 
-                // Pump gating is per table too — half-on would be order-dependent.
+                if (!ReferenceEquals(destinationsByTable[source.Table.Name], source.Destination))
+                    throw new ArgumentException(
+                        $"Source '{source.Key}': table '{source.Table.Name}' is declared by multiple sources " +
+                        "with different Destination instances — share one instance.",
+                        nameof(sources));
+
+                // Pump gating is per table too — half-on would be order-dependent. The exception
+                // is a table whose sources all own a scope: there the switch is per scope, and the
+                // pump reads only the scopes that are on, whichever source ran.
                 var sibling = Sources.First(s =>
                     s.Table.Name.Equals(source.Table.Name, StringComparison.OrdinalIgnoreCase));
-                if (sibling.ReplicationEnabled != source.ReplicationEnabled)
+                if (sibling.ReplicationEnabled != source.ReplicationEnabled
+                    && !CanSwitchPerScope(Sources, source))
                     throw new ArgumentException(
                         $"Source '{source.Key}': table '{source.Table.Name}' has sources disagreeing on " +
-                        "ReplicationEnabled — the pump runs per table; they must agree.",
+                        "ReplicationEnabled — the pump runs per table; they must agree, unless the table " +
+                        "has a Destination and every source of the table has a SourceScope.",
+                        nameof(sources));
+
+                if (sibling.ReplicationTimeLimit != source.ReplicationTimeLimit)
+                    throw new ArgumentException(
+                        $"Source '{source.Key}': table '{source.Table.Name}' has sources disagreeing on " +
+                        "ReplicationTimeLimit — the pump runs per table; they must agree.",
                         nameof(sources));
 
                 if (sibling.ReplicationBatchSize != source.ReplicationBatchSize)
@@ -139,6 +166,7 @@ public sealed class SourceRegistry
             {
                 tablesByName.Add(source.Table.Name, source.Table);
                 familiesByTable.Add(source.Table.Name, source.Families);
+                destinationsByTable.Add(source.Table.Name, source.Destination);
                 tables.Add(source.Table);
             }
         }
@@ -160,11 +188,48 @@ public sealed class SourceRegistry
 
             if (group.Any(s => s is { Families.Count: > 0, ReplicationEnabled: true }))
                 replicationEnabledFamilyTables.Add(group.Key);
+
+            var first = group.First();
+            if (first is { Families.Count: > 0 } || first.Destination is not null)
+            {
+                var switchedOn = group.Where(s => s.ReplicationEnabled).ToList();
+                if (switchedOn.Count > 0)
+                    replicationEnabledTables.Add(group.Key);
+
+                replicatedTables.Add(group.Key, new ReplicationTable
+                {
+                    Table = first.Table,
+                    Families = first.Families is { Count: > 0 } ? first.Families : null,
+                    Destination = first.Destination,
+                    Enabled = switchedOn.Count > 0,
+                    // Null reads every row: the sources agree, as every table did before the switch
+                    // could be per scope. Otherwise only the scopes of the sources that are on.
+                    Scopes = group.All(s => s.ReplicationEnabled == first.ReplicationEnabled)
+                        ? null
+                        : switchedOn.Select(s => s.SourceScope!).Distinct(StringComparer.Ordinal).ToList(),
+                    BatchSize = first.ReplicationBatchSize,
+                    MaxInFlightRows = first.ReplicationMaxInFlightRows,
+                    TimeLimit = first.ReplicationTimeLimit,
+                });
+            }
         }
     }
 
     private readonly HashSet<string> deferredCapableTables = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> replicationEnabledFamilyTables = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> replicationEnabledTables = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ReplicationTable> replicatedTables = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// A table may switch its pump per scope when it has a host's <see cref="SnapshotSource.Destination"/>
+    /// and every source of the table owns a scope. Cosmos tables keep the strict rule, so a Cosmos
+    /// source switched off by mistake still fails at start-up instead of silently not being pumped.
+    /// </summary>
+    private static bool CanSwitchPerScope(IReadOnlyList<SnapshotSource> sources, SnapshotSource source) =>
+        source.Destination is not null
+        && sources
+            .Where(s => s.Table.Name.Equals(source.Table.Name, StringComparison.OrdinalIgnoreCase))
+            .All(s => s.SourceScope is not null);
 
     /// <summary>
     /// True when every source feeding the table is a gate-wired file source and none pins it —
@@ -182,11 +247,24 @@ public sealed class SourceRegistry
 
     /// <summary>
     /// True when the table feeds a Cosmos family AND some source currently has replication
-    /// enabled — the configuration under which a cold start must prove the committed copy owes
-    /// the pump nothing (manifest <c>replicationPending</c> = 0) before it may defer the table.
+    /// enabled. The cold start asks <see cref="TableHasReplicationEnabled"/>, which covers every
+    /// destination; this one stays for hosts that ask about Cosmos only.
     /// </summary>
     public bool TableHasReplicationEnabledCosmosFamily(string tableName) =>
         replicationEnabledFamilyTables.Contains(tableName);
+
+    /// <summary>
+    /// True when the table replicates to any destination (Cosmos families or a
+    /// <see cref="SnapshotSource.Destination"/>) and at least one of its sources has replication on.
+    /// Under this configuration a cold start must prove the committed copy owes the pump nothing
+    /// before it may defer the table.
+    /// </summary>
+    public bool TableHasReplicationEnabled(string tableName) =>
+        replicationEnabledTables.Contains(tableName);
+
+    /// <summary>What the pump runs for a table, or null for a snapshot-only table.</summary>
+    internal ReplicationTable? ReplicationFor(string tableName) =>
+        replicatedTables.GetValueOrDefault(tableName);
 
     /// <summary>All sources, registry order (enabled or not).</summary>
     public IReadOnlyList<SnapshotSource> Sources { get; }
@@ -204,4 +282,26 @@ public sealed class SourceRegistry
 
     public bool TryGet(string key, out SnapshotSource source) =>
         byKey.TryGetValue(key, out source!);
+}
+
+/// <summary>One table's pump, as the registry resolved it from the table's sources.</summary>
+internal sealed class ReplicationTable
+{
+    public required SnapshotTableDefinition Table { get; init; }
+
+    /// <summary>The Cosmos families, when the table replicates to Cosmos.</summary>
+    public IReadOnlyList<CosmosFamilyMapping>? Families { get; init; }
+
+    /// <summary>The host's destination, when the table replicates anywhere else.</summary>
+    public IReplicationDestination? Destination { get; init; }
+
+    /// <summary>True when at least one source of the table has replication on.</summary>
+    public bool Enabled { get; init; }
+
+    /// <summary>The scopes switched on, or null when every row is pumped.</summary>
+    public IReadOnlyList<string>? Scopes { get; init; }
+
+    public int BatchSize { get; init; }
+    public int MaxInFlightRows { get; init; }
+    public TimeSpan? TimeLimit { get; init; }
 }

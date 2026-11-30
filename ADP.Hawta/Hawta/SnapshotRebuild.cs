@@ -415,7 +415,7 @@ public static class SnapshotRebuild
         if (entry is null)
             return null;
 
-        if (registry.TableHasReplicationEnabledCosmosFamily(table.Name)
+        if (registry.TableHasReplicationEnabled(table.Name)
             && entry.ReplicationPending != 0)
         {
             return null;

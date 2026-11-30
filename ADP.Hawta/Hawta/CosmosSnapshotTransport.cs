@@ -144,6 +144,17 @@ internal interface IReplicationStateStore
         string? afterPrimaryKey,
         int limit);
 
+    /// <summary>
+    /// The same read, limited to rows of the given scopes. Defaulted so replication-state test
+    /// doubles that model no scopes keep compiling; the pump calls it only with a scope filter.
+    /// </summary>
+    IReadOnlyList<DirtyRow> ReadDirtyRows(
+        SnapshotTableDefinition table,
+        string? afterPrimaryKey,
+        int limit,
+        IReadOnlyCollection<string> scopes) =>
+        throw new NotSupportedException("This replication-state test double does not support a scope filter.");
+
     ReplicationGroupPage ReadReplicationGroups(
         SnapshotTableDefinition table,
         CosmosGroupProjection grouping,
@@ -183,12 +194,12 @@ internal enum ReplicationStateOutcomeKind
 }
 
 /// <summary>
-/// A terminal row outcome produced by the Cosmos side of the pump. Successful outcomes
-/// carry the exact captured watermark and stamp that landed remotely; failed outcomes carry
-/// the error to add once to that captured version's retry ledger — unless the failure was
-/// the service throttling (<see cref="ThrottledFailure"/>), which records the error but
-/// costs no attempt: backpressure is not per-row poison, and the attempt limit exists for
-/// deterministic failures only.
+/// A terminal row outcome produced by the pump. Successful outcomes carry the exact captured
+/// watermark and the stamp the destination returned; failed outcomes carry the error to add
+/// once to that captured version's retry ledger — unless the failure was the service's fault
+/// (<see cref="ReplicationFault.Service"/>, for Cosmos a 429), which records the error but costs
+/// no attempt: an unhealthy service is not per-row poison, and the attempt limit exists for
+/// failures of the row itself.
 /// </summary>
 internal sealed record ReplicationStateOutcome(
     string PrimaryKey,
@@ -196,7 +207,7 @@ internal sealed record ReplicationStateOutcome(
     ReplicationStateOutcomeKind Kind,
     string? ReplicationStamp,
     string? Error,
-    bool ThrottledFailure = false)
+    ReplicationFault Fault = ReplicationFault.Row)
 {
     public static ReplicationStateOutcome Replicated(
         string primaryKey,
@@ -213,14 +224,14 @@ internal sealed record ReplicationStateOutcome(
         string primaryKey,
         DateTime capturedLastModified,
         string error,
-        bool throttled = false) =>
+        ReplicationFault fault = ReplicationFault.Row) =>
         new(
             primaryKey,
             capturedLastModified,
             ReplicationStateOutcomeKind.Failed,
             ReplicationStamp: null,
             error,
-            throttled);
+            fault);
 }
 
 internal sealed record ReplicationReconOperation(
@@ -242,6 +253,13 @@ internal sealed class SnapshotReplicationStateStore(SnapshotStore store) : IRepl
         string? afterPrimaryKey,
         int limit) =>
         store.ReadDirtyRows(table, afterPrimaryKey, limit);
+
+    public IReadOnlyList<DirtyRow> ReadDirtyRows(
+        SnapshotTableDefinition table,
+        string? afterPrimaryKey,
+        int limit,
+        IReadOnlyCollection<string> scopes) =>
+        store.ReadDirtyRows(table, afterPrimaryKey, limit, scopes);
 
     public ReplicationGroupPage ReadReplicationGroups(
         SnapshotTableDefinition table,

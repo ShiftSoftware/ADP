@@ -59,7 +59,7 @@ public sealed class SnapshotAgentOptions
     public TimeSpan PublishCadence { get; init; } = TimeSpan.FromMinutes(1);
 
     /// <summary>
-    /// Dark-launch mode: ingest + publish only — the Cosmos pump does not run at all.
+    /// Dark-launch mode: ingest + publish only — the pump does not run at all, for any destination.
     /// (Dry-run PUMPS are an on-demand recon operation via
     /// <see cref="CosmosSnapshotReplicatorOptions.DryRun"/>, not something the loop repeats
     /// every cycle: nothing gets stamped, so each cycle would re-plan the entire dirty set.)
@@ -85,7 +85,10 @@ public sealed class SnapshotAgentOptions
     /// </summary>
     public IReadOnlyList<SnapshotScopedPublish> ScopedPublishes { get; init; } = [];
 
-    /// <summary>Drain bound: pump batches per table per cycle (a stuck-failing batch dead-letters after 5 attempts anyway).</summary>
+    /// <summary>
+    /// Drain bound: pump batches per table per cycle (a stuck-failing batch dead-letters after 5 attempts anyway).
+    /// A table can also bound its pump by time, with <see cref="SnapshotSource.ReplicationTimeLimit"/>.
+    /// </summary>
     public int MaxPumpBatchesPerCycle { get; init; } = 100;
 
     /// <summary>
@@ -151,6 +154,8 @@ public sealed record SnapshotAgentSourceRun(string SourceKey, SnapshotMergeResul
 /// <param name="StopReason">Why the drain stopped, as <see cref="ReplicationDrainStop"/> names it. Null when the caller did not record one.</param>
 /// <param name="StartedAt">System-clock UTC time the drain started. Default when the caller did not record one.</param>
 /// <param name="FinishedAt">System-clock UTC time the drain finished. Default when the caller did not record one.</param>
+/// <param name="Held">Rows the destination left queued this cycle.</param>
+/// <param name="Postponed">Rows read but not started because the table's time limit was reached.</param>
 public sealed record SnapshotAgentPumpRun(
     string Table,
     int Batches,
@@ -173,7 +178,9 @@ public sealed record SnapshotAgentPumpRun(
     int DeadLettered = 0,
     string? StopReason = null,
     DateTime StartedAt = default,
-    DateTime FinishedAt = default);
+    DateTime FinishedAt = default,
+    int Held = 0,
+    int Postponed = 0);
 
 /// <summary>What one cycle did.</summary>
 public sealed record SnapshotAgentCycle(
@@ -238,7 +245,12 @@ public sealed class SnapshotAgentLoop : IDisposable
     private long cycleSequence;
 
     private SnapshotStore? store;
-    private CosmosSnapshotReplicator? replicator;
+    private SnapshotReplicator? pump;
+
+    // The Cosmos transport and the per-table Cosmos destinations, made when the store opens. A
+    // table that sets a Destination brings its own.
+    private ICosmosSnapshotTransport? cosmosTransport;
+    private readonly Dictionary<string, IReplicationDestination> cosmosDestinations = new(StringComparer.OrdinalIgnoreCase);
 
     // The scoped publishes whose store is known to match the write database: each published, or found nothing to
     // publish, since its tables last changed. Empty at every start, so each runs once per process at least.
@@ -426,8 +438,7 @@ public sealed class SnapshotAgentLoop : IDisposable
             // source sees the same picture of the share, and no cycle inherits another's cache.
             var fileMetadata = new DirectoryListingFileMetadataProbe();
 
-            var pumpTables = new Dictionary<string, (SnapshotTableDefinition Table, IReadOnlyList<CosmosFamilyMapping> Families, int BatchSize, int MaxInFlightRows)>(
-                StringComparer.OrdinalIgnoreCase);
+            var pumpTables = new Dictionary<string, ReplicationTable>(StringComparer.OrdinalIgnoreCase);
 
             // The fan-out. Sources that declare Fetch have their external half dispatched ahead,
             // bounded by degree AND by rows in flight; everything else runs inline exactly as it
@@ -486,12 +497,10 @@ public sealed class SnapshotAgentLoop : IDisposable
                             source.Key);
                     }
 
-                    if (source is { Families.Count: > 0, ReplicationEnabled: true })
-                        pumpTables.TryAdd(source.Table.Name, (
-                            source.Table,
-                            source.Families,
-                            source.ReplicationBatchSize,
-                            source.ReplicationMaxInFlightRows));
+                    // Pumped when the table has a destination and any of its sources (any scope)
+                    // has replication on. Sources that agree make this exactly "this source is on".
+                    if (options.Registry.ReplicationFor(source.Table.Name) is { Enabled: true } replication)
+                        pumpTables.TryAdd(source.Table.Name, replication);
                 },
                 token);
 
@@ -532,7 +541,7 @@ public sealed class SnapshotAgentLoop : IDisposable
             // this warning is the tripwire that should never fire; on hosts that reuse
             // estates (local workflows), replication flips must ship as cold starts, never
             // as bare config edits on a warm process.
-            foreach (var (table, _, _, _) in pumpTables.Values)
+            foreach (var table in pumpTables.Values.Select(replication => replication.Table))
             {
                 if (store!.ReadResidency(table.Name) != SnapshotResidency.Deferred)
                     continue;
@@ -549,18 +558,18 @@ public sealed class SnapshotAgentLoop : IDisposable
 
             if (!options.DryRun)
             {
-                foreach (var (table, families, batchSize, maxInFlightRows) in pumpTables.Values)
+                foreach (var replication in pumpTables.Values)
                 {
                     if (token.IsCancellationRequested)
                         break;
 
-                    pumpRuns.Add(await PumpAsync(
-                        table,
-                        families,
-                        batchSize,
-                        maxInFlightRows,
-                        ownershipGuard,
-                        token));
+                    var destination = DestinationFor(replication);
+                    // A host's destination is contained to its own table: if its code throws, its rows
+                    // wait for the next cycle, and every other table, the publish and the run log go
+                    // on. The built-in Cosmos pump is not: a failure ends the cycle, as it always has.
+                    var contain = replication.Destination is not null;
+                    ApplyForcedPasses(replication, destination, ownershipGuard, contain, token);
+                    pumpRuns.Add(await PumpAsync(replication, destination, ownershipGuard, token, contain));
                 }
             }
 
@@ -643,46 +652,174 @@ public sealed class SnapshotAgentLoop : IDisposable
         }
     }
 
-    private async Task<SnapshotAgentPumpRun> PumpAsync(
-        SnapshotTableDefinition table,
-        IReadOnlyList<CosmosFamilyMapping> families,
-        int batchSize,
-        int maxInFlightRows,
+    /// <summary>
+    /// The table's destination: the host's own, or a Cosmos destination built once per store from
+    /// the table's families and this loop's Cosmos transport.
+    /// </summary>
+    private IReplicationDestination DestinationFor(ReplicationTable replication)
+    {
+        if (replication.Destination is { } destination)
+            return destination;
+
+        if (!cosmosDestinations.TryGetValue(replication.Table.Name, out var cosmos))
+        {
+            cosmos = new CosmosReplicationDestination(replication.Table, replication.Families!, cosmosTransport);
+            cosmosDestinations.Add(replication.Table.Name, cosmos);
+        }
+
+        return cosmos;
+    }
+
+    /// <summary>
+    /// Marks the rows the destination wants sent again this cycle (<see cref="IReplicationDestination.ForcedPasses"/>).
+    /// Only scopes that are switched on: a pass over a scope that is off would wait in the queue and
+    /// fire as a full the moment the scope is switched on.
+    /// </summary>
+    private void ApplyForcedPasses(
+        ReplicationTable replication,
+        IReplicationDestination destination,
         Action? ownershipGuard,
+        bool contain,
         CancellationToken cancellationToken)
     {
-        // The drain (cursor paging + systemic-failure breaker + batch bound) lives in the
-        // replicator so every caller — this loop and the dev harness alike — rehearses the
+        IReadOnlyList<ReplicationForcedPass> passes;
+        try
+        {
+            passes = destination.ForcedPasses(options.TimeProvider.GetUtcNow());
+        }
+        catch (Exception exception) when (contain && IsContainable(exception, cancellationToken))
+        {
+            Emit(SnapshotAgentEventLevel.Error,
+                $"Pump {replication.Table.Name}: destination {destination.Name} failed to give its forced " +
+                "passes; the table is pumped without them this cycle.",
+                exception: exception);
+            return;
+        }
+
+        if (passes.Count == 0)
+            return;
+
+        // A Deferred table's rows live in the published copy, so a pass would queue none of them.
+        if (store!.ReadResidency(replication.Table.Name) == SnapshotResidency.Deferred)
+        {
+            Emit(SnapshotAgentEventLevel.Warning,
+                $"Pump {replication.Table.Name}: {destination.Name} asked for {passes.Count} forced pass(es), but the " +
+                "table is Deferred: its rows live in the published copy and none can be queued. They will be once a " +
+                "merge loads the table.");
+            return;
+        }
+
+        foreach (var pass in passes)
+        {
+            IReadOnlyList<string?> scopes = replication.Scopes is null
+                ? [pass.Scope]
+                : pass.Scope is null
+                    ? [.. replication.Scopes]
+                    : replication.Scopes.Contains(pass.Scope, StringComparer.OrdinalIgnoreCase) ? [pass.Scope] : [];
+
+            foreach (var scope in scopes)
+            {
+                // A store write: the gate must still be ours.
+                ReplicationSendContext.EnsureOwnership(ownershipGuard);
+                var marked = store!.ForceReplication(replication.Table, scope, pass.NotReplicatedSince);
+                if (marked > 0)
+                {
+                    Emit(SnapshotAgentEventLevel.Info,
+                        $"Pump {replication.Table.Name}: forced pass for {(scope is null ? "every scope" : $"scope {scope}")} " +
+                        $"queued {marked} row(s) not sent since {pass.NotReplicatedSince:u}.");
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// A failure of a host's destination code, which stays with its table. Losing the write gate and
+    /// shutting down are not: they end the cycle.
+    /// </summary>
+    private static bool IsContainable(Exception exception, CancellationToken token) =>
+        exception is not ReplicationOwnershipLostException
+        && !(exception is OperationCanceledException && token.IsCancellationRequested);
+
+    private async Task<SnapshotAgentPumpRun> PumpAsync(
+        ReplicationTable replication,
+        IReplicationDestination destination,
+        Action? ownershipGuard,
+        CancellationToken cancellationToken,
+        bool contain)
+    {
+        var table = replication.Table;
+        var maxInFlightRows = replication.MaxInFlightRows;
+        var batches = new List<ReplicationRunResult>();
+
+        // The drain (cursor paging + systemic-failure breaker + batch and time bounds) lives in
+        // the replicator so every caller — this loop and the dev harness alike — rehearses the
         // SAME outage behavior. Timed by the system clock, like every run record.
         var startedAt = DateTime.UtcNow;
-        var drain = await replicator!.DrainAsync(
-            new CosmosSnapshotReplicatorOptions
-            {
-                Table = table,
-                Families = families,
-                BatchSize = batchSize,
-                MaxInFlightRows = maxInFlightRows,
-                OwnershipGuard = ownershipGuard,
-            },
-            maxBatches: options.MaxPumpBatchesPerCycle,
-            onBatch: batch =>
-            {
-                if (batch.Failed > 0)
-                    Emit(SnapshotAgentEventLevel.Warning,
-                        $"Pump {table.Name}: {batch.Failed} row(s) failed this batch (per-row ledger; dead-letters at {SnapshotStore.MaxReplicationAttempts}).");
-            },
-            cancellationToken);
+        ReplicationDrainResult drain;
+        try
+        {
+            drain = await pump!.DrainAsync(
+                new SnapshotReplicatorOptions
+                {
+                    Table = table,
+                    Destination = destination,
+                    BatchSize = replication.BatchSize,
+                    MaxInFlightRows = maxInFlightRows,
+                    OwnershipGuard = ownershipGuard,
+                    TimeLimit = replication.TimeLimit,
+                    Scopes = replication.Scopes,
+                    TimeProvider = options.TimeProvider,
+                },
+                maxBatches: options.MaxPumpBatchesPerCycle,
+                onBatch: batch =>
+                {
+                    batches.Add(batch);
+                    if (batch.Failed > 0)
+                        Emit(SnapshotAgentEventLevel.Warning,
+                            $"Pump {table.Name}: {batch.Failed} row(s) failed this batch (per-row ledger; dead-letters at {SnapshotStore.MaxReplicationAttempts}).");
+                },
+                cancellationToken);
+        }
+        catch (ReplicationDestinationFailedException exception) when (contain)
+        {
+            // Only what the destination itself threw: a store failure is not the destination's, and
+            // ends the cycle as it always has.
+            Emit(SnapshotAgentEventLevel.Error,
+                $"Pump {table.Name}: destination {destination.Name} failed after {batches.Count} batch(es); the rows " +
+                "still queued wait for the next cycle, and the rest of the cycle goes on.",
+                exception: exception);
+
+            // What the batches recorded before the failure stays recorded, so the run says so.
+            return new SnapshotAgentPumpRun(
+                table.Name, batches.Count, batches.Sum(b => b.RowsRead), batches.Sum(b => b.Upserted),
+                batches.Sum(b => b.Deleted), batches.Sum(b => b.Excluded), batches.Sum(b => b.Failed), Drained: false,
+                batches.Sum(b => b.RemoteAttemptedRows), batches.Sum(b => b.RemoteFailedRows),
+                batches.Select(b => b.MaxObservedInFlightRows).DefaultIfEmpty().Max(), batches.Sum(b => b.RequestCharge),
+                batches.Sum(b => b.ThrottledRequests),
+                TimeSpan.FromTicks(batches.Sum(b => b.CosmosOperationTime.Ticks)),
+                TimeSpan.FromTicks(batches.Sum(b => b.BookkeepingTime.Ticks)),
+                StopReason: "DestinationFailed", StartedAt: startedAt, FinishedAt: DateTime.UtcNow,
+                Held: batches.Sum(b => b.Held), Postponed: batches.Sum(b => b.Postponed));
+        }
 
         if (drain.Stopped == ReplicationDrainStop.SystemicFailure)
             Emit(SnapshotAgentEventLevel.Error,
-                $"Pump {table.Name}: every row that attempted a Cosmos op failed — treating as a systemic " +
-                "Cosmos failure and stopping this cycle's drain (retries next cycle).");
+                $"Pump {table.Name}: every row that attempted a {destination.Name} op failed — treating as a systemic " +
+                $"{destination.Name} failure and stopping this cycle's drain (retries next cycle).");
         else if (drain.Stopped == ReplicationDrainStop.BatchBound)
             Emit(SnapshotAgentEventLevel.Warning,
                 $"Pump {table.Name}: drain bound reached ({drain.Batches} batches) — the rest rolls to the next cycle.");
-        else if (drain.Stopped == ReplicationDrainStop.RetryPending)
+        else if (drain.Stopped == ReplicationDrainStop.RetryPending && !(drain.Failed == 0 && drain.Held > 0))
             Emit(SnapshotAgentEventLevel.Warning,
                 $"Pump {table.Name}: cursor scan complete with retryable failed row(s) still dirty — retries next cycle.");
+        else if (drain.Stopped == ReplicationDrainStop.TimeLimit)
+            Emit(SnapshotAgentEventLevel.Info,
+                $"Pump {table.Name}: time limit of {replication.TimeLimit} reached after {drain.Batches} batch(es); " +
+                $"{drain.Postponed} row(s) read but not started — the rest rolls to the next cycle.");
+
+        if (drain.Held > 0)
+            Emit(SnapshotAgentEventLevel.Info,
+                $"Pump {table.Name}: {destination.Name} held {drain.Held} row(s) back; they stay queued.");
 
         // A drained queue with dead-letters is the settled-vs-drained divergence: the pump's
         // own predicate no longer sees these rows, so without this line nothing anywhere says
@@ -711,7 +848,8 @@ public sealed class SnapshotAgentLoop : IDisposable
             drain.RemoteFailedRows, drain.MaxObservedInFlightRows, drain.RequestCharge,
             drain.ThrottledRequests, drain.CosmosOperationTime, drain.BookkeepingTime,
             drain.GroupsRead, drain.SourceRowsLoaded, drain.GroupsRecomputed,
-            drain.DeadLettered, drain.Stopped.ToString(), startedAt, DateTime.UtcNow);
+            drain.DeadLettered, drain.Stopped.ToString(), startedAt, DateTime.UtcNow,
+            drain.Held, drain.Postponed);
     }
 
     /// <summary>Opens (or rebuilds) the write DB. Returns true when this was a cold start that restored from the published set.</summary>
@@ -768,9 +906,10 @@ public sealed class SnapshotAgentLoop : IDisposable
         foreach (var table in options.Registry.Tables)
             store.EnsureTable(table);
 
-        replicator = options.ReplicationTransport is { } transport
-            ? new CosmosSnapshotReplicator(new SnapshotReplicationStateStore(store), transport)
-            : new CosmosSnapshotReplicator(store, cosmosClient);
+        pump = new SnapshotReplicator(store);
+        cosmosTransport = options.ReplicationTransport
+                          ?? (cosmosClient is null ? null : new CosmosClientSnapshotTransport(cosmosClient));
+        cosmosDestinations.Clear();
 
         var coldStart = !existed;
         if (coldStart)
@@ -816,7 +955,8 @@ public sealed class SnapshotAgentLoop : IDisposable
     {
         store?.Dispose();
         store = null;
-        replicator = null;
+        pump = null;
+        cosmosDestinations.Clear();
         // WAL first: a crash between the two deletes must never leave an orphaned WAL for
         // DuckDB to replay against the NEXT fresh database file. (DB-without-WAL is safe —
         // it is about to be deleted or rebuilt either way.)
@@ -1189,6 +1329,7 @@ public sealed class SnapshotAgentLoop : IDisposable
     {
         store?.Dispose();
         store = null;
-        replicator = null;
+        pump = null;
+        cosmosDestinations.Clear();
     }
 }

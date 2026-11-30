@@ -452,7 +452,8 @@ public static class SnapshotPublisher
 
     /// <summary>
     /// The raw replication-pending count for the manifest entry, or null for a table with no
-    /// Cosmos family. Deliberately NOT <see cref="SnapshotStore.DirtyPredicate"/>: that ends
+    /// destination (no Cosmos family and no <see cref="SnapshotSource.Destination"/>).
+    /// Deliberately NOT <see cref="SnapshotStore.DirtyPredicate"/>: that ends
     /// with an attempts clause, so a dead-lettered row leaves it while still unreplicated —
     /// and a dead-lettered row must keep blocking the cold-start skip (it loads, stays
     /// visible, and waits for a reset or a content change). Recorded raw regardless of whether
@@ -463,10 +464,10 @@ public static class SnapshotPublisher
     private static long? ReadReplicationPendingRaw(
         SnapshotStore store, SnapshotTableDefinition table, SnapshotPublishOptions options)
     {
-        var hasCosmosFamily = options.Sources.Any(source =>
+        var hasDestination = options.Sources.Any(source =>
             source.Table.Name.Equals(table.Name, StringComparison.OrdinalIgnoreCase)
-            && source.Families is { Count: > 0 });
-        if (!hasCosmosFamily)
+            && (source.Families is { Count: > 0 } || source.Destination is not null));
+        if (!hasDestination)
             return null;
 
         return Convert.ToInt64(store.ExecuteScalar(

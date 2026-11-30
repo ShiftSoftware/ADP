@@ -468,16 +468,16 @@ public sealed record PublishedTableManifest(
     public IReadOnlyList<PublishedSourceCatalogEntry> SourceCatalog { get; init; } = [];
 
     /// <summary>
-    /// How many of this table's rows were still owed to the Cosmos pump when the entry was
-    /// exported — the raw strict count (<c>_LastReplicationDate</c> NULL or behind
-    /// <c>_ReplicationModified</c>), <b>deliberately without</b> the attempts clause the pump's
-    /// own dirty predicate carries: a dead-lettered row has left the pump's queue but is still
-    /// unreplicated, and it must keep blocking the cold-start skip below. Null for a table with
-    /// no Cosmos family, and on entries written before the field existed.
+    /// How many of this table's rows were still owed to the replication pump (Cosmos or another
+    /// destination) when the entry was exported — the raw strict count (<c>_LastReplicationDate</c>
+    /// NULL or behind <c>_ReplicationModified</c>), <b>deliberately without</b> the attempts clause
+    /// the pump's own dirty predicate carries: a dead-lettered row has left the pump's queue but is
+    /// still unreplicated, and it must keep blocking the cold-start skip below. Null for a table
+    /// with no destination, and on entries written before the field existed.
     ///
     /// <para><b>Agent-internal — consumers must ignore this field.</b> It exists for one
     /// decision: a cold start may leave this table's rows in the published copy (deferred) only
-    /// when the copy is provably not owed to the pump — no Cosmos family, or this count is
+    /// when the copy is provably not owed to the pump — no destination, or this count is
     /// zero, or no source currently has replication enabled. Recorded raw regardless of whether
     /// replication is enabled at export time; the cold-start decision applies the
     /// currently-enabled filter. That split is what closes the enable-later trap for free:
