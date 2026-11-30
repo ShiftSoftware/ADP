@@ -1,8 +1,12 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using ShiftSoftware.ADP.Cases.Data;
+using ShiftSoftware.ADP.Cases.Shared;
+using ShiftSoftware.ADP.Cases.Shared.DTOs;
 using ShiftSoftware.ADP.Cases.Shared.Enums;
 using ShiftSoftware.ADP.WarrantyClaims.API.Extensions;
 using ShiftSoftware.ADP.WarrantyClaims.Data.Repositories;
@@ -11,6 +15,7 @@ using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs.WarrantyClaim;
 using ShiftSoftware.ADP.WarrantyClaims.Data.Services;
 using ShiftSoftware.ShiftEntity.Core;
 using ShiftSoftware.ShiftEntity.Core.Services;
+using ShiftSoftware.ShiftEntity.EFCore;
 using ShiftSoftware.ShiftEntity.Model;
 using ShiftSoftware.ShiftEntity.Model.HashIds;
 using ShiftSoftware.ShiftEntity.Print;
@@ -22,15 +27,13 @@ namespace ShiftSoftware.ADP.WarrantyClaims.API.Controllers;
 
 /// <summary>
 /// The warranty claim controller: CRUD (action from options) + UpdateStatus, UpdateDeliveryDate
-/// (DeliveryDateOverwrite Maximum), the VIN lookup, and the SAS print-invoice endpoints. Moved from the original host application
-/// (Phase 2b) with routes/EntitySet name preserved via the controller name + route-prefix convention.
-/// The former extras endpoints (ExportManufacturerCSV / flat-rate / part-lookup) moved
-/// here too (Phase 3 Slice 3.3) at their byte-identical routes, with the consumer-only dependencies
-/// behind the <see cref="IWarrantyRatesStore"/> /
+/// (DeliveryDateOverwrite Maximum), the VIN lookup, and the SAS print-invoice endpoints. Routes and the
+/// EntitySet name are frozen via the controller name + route-prefix convention.
+/// The extra endpoints (ExportManufacturerCSV / flat-rate / part-lookup) have frozen routes too, and keep
+/// their consumer-only dependencies behind the <see cref="IWarrantyRatesStore"/> /
 /// <see cref="IFlatRateProvider"/> / <see cref="IPartLookupProvider"/> seams — resolved lazily per
-/// action so consumers that never call them need no registrations. The new <c>current-rates</c>
-/// endpoint closes the last module-Web-to-host hidden dependency (the list/form pages previously read
-/// a current-rates route only the original host's own Setting controller served).
+/// action so consumers that never call them need no registrations. The <c>current-rates</c>
+/// endpoint serves the rates the module's list/form pages read.
 /// </summary>
 [Route("[controller]")]
 public class WarrantyClaimController : ShiftEntitySecureControllerAsync<WarrantyClaimRepository, ShiftSoftware.ADP.WarrantyClaims.Data.Entities.WarrantyClaim, WarrantyClaimListDTO, WarrantyClaimDTO>
@@ -59,11 +62,22 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
     [HttpPost("UpdateStatus/{actionType}/{inputText?}")]
     public async Task<IActionResult> ProcessBatchAction([FromBody] ShiftSoftware.ShiftEntity.Model.Dtos.SelectStateDTO<WarrantyClaimListDTO> selectedItems, [FromRoute] UpdateStatusActionTypes actionType, [FromRoute] string? inputText)
     {
+        // An unknown action in the route binds as the enum's zero, SubmitToDistributor.
+        if (ModelState.GetFieldValidationState(nameof(actionType)) == ModelValidationState.Invalid)
+            return BadRequest(new ShiftEntityResponse<WarrantyClaimListDTO> { Message = new Message("Operation Prevented", "Unknown action.") });
+
         var items = await this.GetSelectedEntitiesAsync(selectedItems);
 
         try
         {
-            await this.repository.UpdateClaimStatusAsync(items, actionType, inputText);
+            try
+            {
+                await this.repository.UpdateClaimStatusAsync(items, actionType, inputText);
+            }
+            catch (AfterCommitException saved)
+            {
+                return Ok(SavedWithFailure.Answer(saved, items.Select(x => new WarrantyClaimListDTO { }), HttpContext.RequestServices));
+            }
 
             return Ok(new ShiftEntityResponse<IEnumerable<WarrantyClaimListDTO>>()
             {
@@ -80,13 +94,65 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
         }
     }
 
+    /// <summary>
+    /// UpdateStatus for one claim, from its form: submitting it, accepting it, returning it with an error or rejecting
+    /// it. Answers with the claim as it now reads.
+    /// </summary>
+    [HttpPost("{key}/action/{actionType}")]
+    [Authorize]
+    public async Task<IActionResult> ApplyAction(string key, [FromRoute] UpdateStatusActionTypes actionType, [FromBody] CaseActionDTO? action)
+    {
+        if (ModelState.GetFieldValidationState(nameof(actionType)) == ModelValidationState.Invalid || !ClaimActionAccess.IsFormAction(actionType))
+            return BadRequest(new ShiftEntityResponse<WarrantyClaimDTO> { Message = new Message("Operation Prevented", "Unknown action.") });
+
+        if (!Can(Access.Read))
+            return Forbid();
+
+        return await RespondAsync(key, id => this.repository.ApplyActionAsync(id, actionType, action?.Comment));
+    }
+
+    /// <summary>Adds a note to a claim: a history line that moves nothing. Answers with the claim as it now reads.</summary>
+    [HttpPost("{key}/note")]
+    [Authorize]
+    public async Task<IActionResult> AddNote(string key, [FromBody] CaseActionDTO? note)
+    {
+        if (!Can(Access.Write))
+            return Forbid();
+
+        return await RespondAsync(key, id => this.repository.AddNoteAsync(id, note?.Comment));
+    }
+
+    private bool Can(Access access) =>
+        !options.Value.EnableWarrantyClaimsActionTreeAuthorization || options.Value.WarrantyClaimAction is not { } action || typeAuthService.Can(action, access);
+
+    private async Task<IActionResult> RespondAsync(string key, Func<long, Task<ShiftSoftware.ADP.WarrantyClaims.Data.Entities.WarrantyClaim>> apply)
+    {
+        var id = hashIdService.Decode<WarrantyClaimDTO>(key);
+
+        try
+        {
+            return Ok(new ShiftEntityResponse<WarrantyClaimDTO>(await this.repository.ViewAsync(await apply(id))));
+        }
+        catch (AfterCommitException saved)
+        {
+            // The repository saved before the step that failed, so the claim reads as it now is.
+            return Ok(SavedWithFailure.Answer(saved, await this.repository.ViewAsync((await this.repository.FindAsync(id))!), HttpContext.RequestServices));
+        }
+        catch (ShiftEntityException ex)
+        {
+            return StatusCode(ex.HttpStatusCode, new ShiftEntityResponse<WarrantyClaimDTO>
+            {
+                Message = ex.Message,
+                Additional = ex.AdditionalData,
+            });
+        }
+    }
 
     [HttpPost("UpdateDeliveryDate/{deliveryDate}")]
     public async Task<IActionResult> UpdateDeliveryDate([FromBody] ShiftSoftware.ShiftEntity.Model.Dtos.SelectStateDTO<WarrantyClaimListDTO> selectedItems, [FromRoute] DateTime deliveryDate)
     {
-        // The original host application gated this with [TypeAuth(..., DeliveryDateOverwrite, Access.Maximum)]. The
-        // node is consumer-owned (D9), so the equivalent check runs imperatively against the options-
-        // supplied boolean action.
+        // The delivery-date override node is consumer-owned (D9), so the Access.Maximum check runs
+        // imperatively against the options-supplied boolean action.
         if (options.Value.EnableWarrantyClaimsActionTreeAuthorization &&
             options.Value.DeliveryDateOverwriteAction is not null &&
             !typeAuthService.Can(options.Value.DeliveryDateOverwriteAction, Access.Maximum))
@@ -98,7 +164,17 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
 
         try
         {
-            var affected = await this.repository.OverrideDeliveryDateAsync(items, deliveryDate);
+            int affected;
+
+            try
+            {
+                affected = await this.repository.OverrideDeliveryDateAsync(items, deliveryDate);
+            }
+            catch (AfterCommitException saved)
+            {
+                // Only a save that changed claims runs the steps after the commit, so the list does not say none were.
+                return Ok(SavedWithFailure.Answer(saved, items.Select(x => new WarrantyClaimListDTO { }), HttpContext.RequestServices));
+            }
 
             return Ok(new ShiftEntityResponse<IEnumerable<WarrantyClaimListDTO>>()
             {
@@ -123,12 +199,8 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
     [HttpPost("dms-change-reviewed/{key}")]
     public async Task<IActionResult> MarkDmsChangeReviewed(string key)
     {
-        if (options.Value.EnableWarrantyClaimsActionTreeAuthorization &&
-            options.Value.WarrantyClaimAction is not null &&
-            !typeAuthService.CanWrite(options.Value.WarrantyClaimAction))
-        {
+        if (!Can(Access.Write))
             return Forbid();
-        }
 
         // The same selection as the list's actions, so the user's data-level access applies.
         var claims = await this.GetSelectedEntitiesAsync(new ShiftSoftware.ShiftEntity.Model.Dtos.SelectStateDTO<WarrantyClaimListDTO>
@@ -225,9 +297,8 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
     [HttpPost("ExportManufacturerCSV")]
     public async Task<IActionResult> ExportManufacturerCSV([FromBody] ShiftSoftware.ShiftEntity.Model.Dtos.SelectStateDTO<WarrantyClaimListDTO> selectedItems, [FromQuery] string invoice, [FromQuery] string rates)
     {
-        // The original host gated this with [TypeAuth(..., WarrantyClaimCSV, Access.Read)]. The node is
-        // consumer-owned (D9), so the equivalent READ check runs imperatively against the options-
-        // supplied action. Frozen quirk, preserved deliberately: a mutating export (claims stamped
+        // The CSV export node is consumer-owned (D9), so the READ check runs imperatively against the
+        // options-supplied action. Frozen quirk, preserved deliberately: a mutating export (claims stamped
         // Exported + rates row upserted) behind a READ check — logged for the standing security pass.
         if (options.Value.EnableWarrantyClaimsActionTreeAuthorization &&
             options.Value.CsvExportAction is not null &&
@@ -242,8 +313,8 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
         this.repository.shouldIncludeSubletLines = true;
         this.repository.shouldIncludePartLines = true;
 
-        // The selection is resolved under the controller's own WarrantyClaim action, as the original host
-        // resolved it: a user who holds the CSV export action but cannot read warranty claims gets an empty
+        // The selection is resolved under the controller's own WarrantyClaim action:
+        // a user who holds the CSV export action but cannot read warranty claims gets an empty
         // selection and exports nothing, so the export never stamps claims its user cannot read. Data-level
         // access applies either way.
         var claims = await this.GetSelectedEntitiesAsync(selectedItems);
@@ -261,7 +332,15 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
             exportableStream.Seek(0, SeekOrigin.Begin);
 
             // The CSV is built before the save. If building it fails, no claim is marked as Exported.
-            await this.repository.SaveChangesAsync();
+            try
+            {
+                await this.repository.SaveChangesAsync();
+            }
+            catch (AfterCommitException saved)
+            {
+                // The claims are marked as Exported, so the file must reach the user. A file carries no message.
+                SavedWithFailure.Log(saved, HttpContext.RequestServices);
+            }
 
             return File(exportableStream, "text/csv; charset=utf-8", $"warranty-claims-{DateTime.UtcNow:yyyyMMddHHmmss}.csv");
         }
@@ -275,7 +354,7 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
         }
     }
 
-    // No authorization node, matching the original host endpoint: authenticated-only (the app-wide
+    // No authorization node: authenticated-only (the app-wide
     // authentication policy applies; [AllowAnonymous] is deliberately absent).
     [HttpGet("flat-rate/{vds}/{wmi?}/{brandHashId}")]
     public async Task<IActionResult> GetFlatRate(string vds, string? wmi, string brandHashId)
@@ -284,15 +363,14 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
 
         var result = await flatRateProvider.GetFlatRatesAsync(vds, wmi, brandHashId);
 
-        // The original host appended the header only on its stored-procedure path; the provider
-        // signals that by returning a count (null = no header), so presence/absence is preserved.
+        // The provider decides whether the header is sent by returning a count (null = no header).
         if (result.TotalCount is not null)
             Response.Headers.Append("X-Total-Count", result.TotalCount.Value.ToString());
 
         return Ok(result.FlatRates);
     }
 
-    // No authorization node, matching the original host endpoint: authenticated-only.
+    // No authorization node: authenticated-only.
     [HttpGet("part-lookup/{partNumber}")]
     public async Task<IActionResult> PartLookup(string partNumber)
     {
@@ -339,10 +417,8 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
         string.IsNullOrWhiteSpace(id) ? null : hashIdService.Decode<WarrantyClaimDTO>(id);
 
     /// <summary>
-    /// NEW endpoint (Phase 3 Slice 3.3): the current warranty rates from the consumer's store. The
-    /// module's list/form pages previously fetched these from the host's own Setting controller —
-    /// the last module-Web route that only the original host served. Authenticated-only, like the
-    /// host route it replaces.
+    /// The current warranty rates from the consumer's store, read by the module's list/form pages.
+    /// Authenticated-only.
     /// </summary>
     [HttpGet("current-rates")]
     public async Task<IActionResult> GetCurrentRates()

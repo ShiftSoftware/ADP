@@ -22,9 +22,8 @@ using ShiftSoftware.ShiftEntity.Model.Enums;
 namespace ShiftSoftware.ADP.WarrantyClaims.Data.Repositories;
 
 /// <summary>
-/// The warranty claim repository. Moved from the original host application (Services.Data.Repositories.WarrantyClaimRepository)
-/// (Phase 2b) — line replacement, service validation, delivery-date race check + propagation, status
-/// transitions and manufacturer CSV export are verbatim.
+/// The warranty claim repository: line replacement, service validation, delivery-date race check +
+/// propagation, status transitions and manufacturer CSV export.
 /// </summary>
 /// <remarks>
 /// CONSUMER SEAMS:
@@ -133,6 +132,13 @@ public class WarrantyClaimRepository :
         return q;
     }
 
+    public override IQueryable<WarrantyClaimListDTO> MapToList(IQueryable<WarrantyClaim> queryable, MappingContext context = default)
+    {
+        var list = base.MapToList(queryable, context);
+
+        return isDistributor ? list : DealerClaimList.WithoutDistributorFigures(list);
+    }
+
     public override async ValueTask<WarrantyClaimDTO> ViewAsync(WarrantyClaim entity)
     {
         var dto = await base.ViewAsync(entity);
@@ -142,12 +148,17 @@ public class WarrantyClaimRepository :
             dto.WarrantyClaimLaborLines.ForEach(x => x.DistributorHour = null);
             dto.WarrantyClaimSubletLines.ForEach(x => x.DistributorAmount = null);
             dto.WarrantyClaimPartLines.ForEach(x => x.DistributorPrice = null);
+            dto.LaborRateDistributor = null;
+            dto.ManufacturerStatus = null;
+            dto.ManufacturerErrorMessage = null;
         }
 
         // A DMS draft's unknown hours are stored as 0 (the column takes no null): shown as not entered yet, so the
         // dealer has to enter them before the claim saves.
         if (entity.Source == ClaimSource.Dms && entity.ClaimStatus == ClaimStatus.Draft)
             dto.WarrantyClaimLaborLines.Where(x => x.Hour == 0).ToList().ForEach(x => x.Hour = null);
+
+        dto.StatusHistory = await WarrantyClaimHistory.Instance.ReadAsync(this.db, entity.ID, isDistributor);
 
         return dto;
     }
@@ -172,7 +183,7 @@ public class WarrantyClaimRepository :
             ? entity.CompanyBranchID ?? this.identityClaimProvider.GetCompanyBranchID()
             : entity.CompanyBranchID;
 
-        await this.warrantyClaimService.ApplyCurrencyAsync(actionType, entity, dto, companyBranchID, canSetRate: asDistributor, this.GetCurrentCurrencyRateAsync);
+        await this.warrantyClaimService.ApplyCurrencyAsync(actionType, entity, dto, companyBranchID, canSetRate: asDistributor, this.GetCurrentCurrencyRateAsync, this.GetCurrentLaborRateAsync);
 
         // The dealer completing a DMS draft: its unknown hours were stored as 0, and 0 hours are never claimed.
         if (entity.Source == ClaimSource.Dms && !creatingDmsDraft && !asDistributor && WarrantyClaimService.MissesLaborHours(dto))
@@ -207,11 +218,29 @@ public class WarrantyClaimRepository :
             }
         }
 
+        var stored = new { entity.ClaimStatus, entity.ManufacturerStatus, entity.ManufacturerErrorMessage, entity.ProcessDate, entity.DistributorErrorMessage, entity.InvoiceNo };
+
         var upserted = await base.UpsertAsync(entity, dto, actionType, userId, idempotencyKey, disableDefaultDataLevelAccess, disableGlobalFilters);
+
+        // A save moves nothing: the actions, the certificates and the exports do. The service has given a new claim its
+        // first statuses. The distributor's form edits the invoice number. A dealer's form has no manufacturer side.
+        if (actionType == ActionTypes.Update)
+        {
+            upserted.ClaimStatus = stored.ClaimStatus;
+            upserted.ManufacturerStatus = stored.ManufacturerStatus;
+            upserted.ManufacturerErrorMessage = stored.ManufacturerErrorMessage;
+        }
+
+        upserted.ProcessDate = stored.ProcessDate;
+        upserted.DistributorErrorMessage = stored.DistributorErrorMessage;
+
+        if (!isDistributor)
+            upserted.InvoiceNo = stored.InvoiceNo;
 
         upserted.HasAttachment = dto?.Attachments?.Count > 0;
 
         this.warrantyClaimService.UpdateCurrencyAmounts(upserted);
+        this.warrantyClaimService.KeepExportRounding(upserted);
 
         if (actionType == ActionTypes.Insert)
         {
@@ -222,17 +251,13 @@ public class WarrantyClaimRepository :
             await this.warrantyClaimService.AutoGenerateFieldsAsync(q, upserted, dealerShortCode);
         }
 
+        // The sibling claims are tracked, so the caller's one save writes them with this claim.
         if (deliveryDateChanged && newDeliveryDate.HasValue)
-        {
-            var affected = await this.deliveryDateService.PropagateDeliveryDateAsync(
+            await this.deliveryDateService.PropagateDeliveryDateAsync(
                 upserted.VIN,
                 currentClaimId: upserted.ID,
                 newDeliveryDate.Value
             );
-
-            if (affected > 0)
-                await this.SaveChangesAsync();
-        }
 
         // A DMS draft has no distributor hours yet (the dealer's first save derives them), and its manufacturer CSV
         // lines are generated by that save, as on every save after it.
@@ -306,7 +331,7 @@ public class WarrantyClaimRepository :
 
         // Parts are priced in the currency the claim will get, as the form prices them.
         var currency = await this.warrantyClaimService.ResolveCurrencyAsync(
-            stored: null, request.CompanyBranchID, request.Franchise, requestedRate: null, canSetRate: false, this.GetCurrentCurrencyRateAsync);
+            stored: null, request.CompanyBranchID, request.Franchise, requestedRate: null, canSetRate: false, this.GetCurrentCurrencyRateAsync, this.GetCurrentLaborRateAsync);
 
         var partPrices = new Dictionary<string, WarrantyClaimPartPriceDTO?>();
 
@@ -357,6 +382,10 @@ public class WarrantyClaimRepository :
 
         this.Add(entity);
 
+        // Said here because a host that drafts (one without the module's API registration) may not record the history
+        // of its saves; one that does finds this line pending and adds no second one.
+        WarrantyClaimHistory.Instance.Record(this.db, $"Drafted from DMS work order {request.RepairOrderNo}.");
+
         try
         {
             await this.SaveChangesAsync();
@@ -386,6 +415,9 @@ public class WarrantyClaimRepository :
     private async Task<decimal?> GetCurrentCurrencyRateAsync(string currency) =>
         (await WarrantyCurrencyRateRepository.CurrentAsync(this.db.Set<WarrantyCurrencyRate>(), currency, DateTime.UtcNow))?.Rate;
 
+    private Task<WarrantyLaborRate?> GetCurrentLaborRateAsync(string currency) =>
+        WarrantyLaborRateRepository.CurrentAsync(this.db.Set<WarrantyLaborRate>(), currency, DateTime.UtcNow);
+
     /// <summary>
     /// The currency, rate and labor rate of a saved claim, or of a claim the current user is about to create
     /// (<paramref name="claimID"/> null), with <paramref name="requestedRate"/> applied when the user may set
@@ -399,7 +431,11 @@ public class WarrantyClaimRepository :
         var companyBranchID = claim is null ? this.identityClaimProvider.GetCompanyBranchID() : claim.CompanyBranchID;
 
         var currency = await this.warrantyClaimService.ResolveCurrencyAsync(
-            claim, companyBranchID, franchise ?? claim?.Franchise, requestedRate, canSetRate: isDistributor, this.GetCurrentCurrencyRateAsync);
+            claim, companyBranchID, franchise ?? claim?.Franchise, requestedRate, canSetRate: isDistributor, this.GetCurrentCurrencyRateAsync, this.GetCurrentLaborRateAsync);
+
+        // Distributor-only, as the claim view keeps it (ViewAsync).
+        if (!isDistributor)
+            currency.LaborRateDistributor = null;
 
         return (currency, companyBranchID);
     }
@@ -409,10 +445,9 @@ public class WarrantyClaimRepository :
         this.warrantyClaimService.GenerateCSV(entity);
     }
 
-    // Moved verbatim from the original host's derived repository (Phase 3 Slice 3.2): only the frx
-    // source (embedded default / consumer override), the company info (ICompanyInfoProvider), the
-    // date formatter (IPrintoutDateFormatter) and the distributor code (WarrantyClaimsDataOptions) go
-    // through the consumer seams now.
+    // The frx source is the embedded default or the consumer override; the company info
+    // (ICompanyInfoProvider), the date formatter (IPrintoutDateFormatter) and the distributor code
+    // (WarrantyClaimsDataOptions) come from the consumer.
     public override async Task<Stream> PrintAsync(string id)
     {
         var companyInfoProvider = PrintingServices.GetRequiredCompanyInfoProvider(this.db);
@@ -539,6 +574,8 @@ public class WarrantyClaimRepository :
 
     public async Task UpdateClaimStatusAsync(List<WarrantyClaim> items, UpdateStatusActionTypes actionType, string? inputText)
     {
+        ClaimActionAccess.RequireAllowed(actionType, this.isDistributor);
+
         if (actionType == UpdateStatusActionTypes.SubmitToDistributor)
             await this.EnsureDmsDraftsAreCompleteAsync(items);
 
@@ -560,7 +597,47 @@ public class WarrantyClaimRepository :
             }
         }
 
+        WarrantyClaimHistory.Instance.Record(this.db, inputText);
+
         await this.SaveChangesAsync();
+    }
+
+    /// <summary>One of the form's actions on one claim. <paramref name="comment"/> goes on its history line.</summary>
+    public async Task<WarrantyClaim> ApplyActionAsync(long id, UpdateStatusActionTypes actionType, string? comment)
+    {
+        ClaimActionAccess.RequireAllowed(actionType, this.isDistributor);
+
+        var claim = await this.FindForActionAsync(id);
+
+        await this.UpdateClaimStatusAsync([claim], actionType, comment);
+
+        return claim;
+    }
+
+    /// <summary>Adds a history line that moves nothing.</summary>
+    public async Task<WarrantyClaim> AddNoteAsync(long id, string? comment)
+    {
+        var claim = await this.FindForActionAsync(id);
+
+        if (!WarrantyClaimAccess.CanAddNote(claim.ClaimStatus, this.isDistributor))
+            throw new ShiftEntityException(
+                new Message("Operation Prevented", "You can not add a note to this claim any more."),
+                httpStatusCode: (int)System.Net.HttpStatusCode.Forbidden);
+
+        WarrantyClaimHistory.Instance.AddNote(this.db, claim, comment);
+
+        await this.SaveChangesAsync();
+
+        return claim;
+    }
+
+    private async Task<WarrantyClaim> FindForActionAsync(long id)
+    {
+        var claim = await this.FindAsync(id);
+
+        return claim is null || claim.IsDeleted
+            ? throw new ShiftEntityException(new Message("Not Found", "This claim does not exist."), httpStatusCode: (int)System.Net.HttpStatusCode.NotFound)
+            : claim;
     }
 
     /// <summary>
@@ -695,8 +772,7 @@ public class WarrantyClaimRepository :
         this.warrantyClaimService.UpdateAmounts(warrantyRates, claim);
     }
 
-    // Moved verbatim from the original host's derived repository (Phase 3 Slice 3.2). Method-name
-    // typo preserved: the module controller already routes print-invoice through it.
+    // Method-name typo kept: the module controller already routes print-invoice through it.
     public virtual async Task<Stream> PrintManuufacturerInvoiceAsync(string id)
     {
         var companyInfoProvider = PrintingServices.GetRequiredCompanyInfoProvider(this.db);

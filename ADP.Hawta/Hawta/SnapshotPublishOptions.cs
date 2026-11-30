@@ -56,6 +56,18 @@ public sealed class SnapshotPublishOptions
     public bool Force { get; init; }
 
     /// <summary>
+    /// True for a set that carries only some of the store's tables (<see cref="SnapshotScopedPublish"/>). Its
+    /// manifest then says nothing about the rest of the estate: no file stamps and no Cosmos cursors, and the run
+    /// records of its own sources only.
+    ///
+    /// <para>Those three sections are read from the whole write database, because the main manifest is what a
+    /// cold start restores the agent's memory from. No store is ever rebuilt from a scoped set, so it needs none
+    /// of that memory, and its reader must not learn other tables' names, sources, file paths or counts from
+    /// it.</para>
+    /// </summary>
+    public bool ScopedToItsTables { get; init; }
+
+    /// <summary>
     /// Published sets kept by retention; parquet referenced by any kept manifest survives.
     ///
     /// <para><b>This is a recovery parameter, not a storage-cost knob.</b> Cold start walks

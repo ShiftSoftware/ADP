@@ -145,12 +145,10 @@ public class MenuVariantRepository : ShiftRepository<ShiftDbContext, MenuVariant
     /// The write map syncs these collections by REMOVING entries the DTO no longer carries. Each
     /// of these children has a non-nullable <c>MenuVariantID</c>, so removing one severs a required
     /// relationship: EF records a "conceptual null" on the foreign key and plans to resolve it by
-    /// cascade-deleting the orphan during <c>SaveChanges</c>. It never gets that far — ShiftEntity's
-    /// repository calls <c>ChangeTracker.Entries()</c> first, to run the registered
-    /// <c>IShiftEntitySaveValidator</c>s (ShiftIdentity's dashboard always registers one), and that
-    /// call detects changes and throws <see cref="InvalidOperationException"/> on the unresolved
-    /// conceptual null. Removing a service interval from a variant fails exactly this way, and so do
-    /// labour details and country labour rates.
+    /// cascade-deleting the orphan during <c>SaveChanges</c>. It never gets that far when anything
+    /// calls <c>ChangeTracker.Entries()</c> first: that call detects changes and throws
+    /// <see cref="InvalidOperationException"/> on the unresolved conceptual null. Removing a service
+    /// interval from a variant failed exactly this way, and so did labour details and country labour rates.
     ///
     /// Deleting the orphans up front settles the foreign key before anything can trip over it.
     /// <c>MenuItem</c> needs no entry here: the mapper never removes from that collection — see the

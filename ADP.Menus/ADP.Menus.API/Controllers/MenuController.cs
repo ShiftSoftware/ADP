@@ -17,6 +17,7 @@ using ShiftSoftware.ShiftEntity.Web;
 using ShiftSoftware.ShiftIdentity.Core.DTOs.Brand;
 using ShiftSoftware.TypeAuth.Core;
 using MenuEntity = global::ShiftSoftware.ADP.Menus.Data.Entities.Menu;
+using ShiftSoftware.ShiftEntity.EFCore;
 
 namespace ShiftSoftware.ADP.Menus.API.Controllers;
 
@@ -380,7 +381,14 @@ public class MenuController : ShiftEntitySecureControllerAsync<MenuRepository, M
             }
         }
 
-        await this.menuRepo.SaveChangesAsync();
+        try
+        {
+            await this.menuRepo.SaveChangesAsync();
+        }
+        catch (AfterCommitException saved)
+        {
+            return Ok(SavedWithFailure.Answer(saved, HttpContext.RequestServices));
+        }
 
         return Ok();
     }

@@ -38,6 +38,8 @@ public static class ModelTypes
 
     public static readonly PartitionedItemType ExtendedWarranty = new("ExtendedWarranty");
 
+    public static readonly PartitionedItemType ManufacturerVehicleRecord = new("ManufacturerVehicleRecord");
+
     // Service menus. These discriminate the documents of the ServiceMenus container ONLY — the root
     // variant and the three link documents that share its basic-model-code partition. The master
     // entities (service intervals, interval groups, replacement items, standalone replacement-item

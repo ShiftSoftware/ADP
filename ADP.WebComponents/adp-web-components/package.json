@@ -1,6 +1,6 @@
 {
   "name": "adp-web-components",
-  "version": "0.4.25",
+  "version": "0.4.26",
   "packageManager": "yarn@1.22.22",
   "description": "ADP Platform Web Components",
   "main": "dist/index.cjs.js",
@@ -41,7 +41,11 @@
   },
   "files": [
     "dist/",
-    "loader/"
+    "loader/",
+    "LICENSE",
+    "NOTICE",
+    "LICENSING.md",
+    "THIRD-PARTY-NOTICES.txt"
   ],
   "scripts": {
     "test": "stencil test --spec",
@@ -95,7 +99,7 @@
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.66.0"
   },
-  "license": "MIT",
+  "license": "Apache-2.0",
   "dependencies": {
     "clsx": "^2.1.1",
     "countries-and-timezones": "^3.8.0",

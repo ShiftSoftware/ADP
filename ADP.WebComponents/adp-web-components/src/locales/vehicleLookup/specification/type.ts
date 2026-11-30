@@ -35,6 +35,16 @@ const specification = object({}).concat(
     'collapseDetails',
     'unauthorizedNotice',
     'decodedFromVin',
+    'productionYear',
+    'catalogCode',
+    'engineCode',
+    'transmissionCode',
+    'interiorTrimCode',
+    'manufacturerRecord',
+    'greyImportUnauthorized',
+    'manufacturerRecordNotice',
+    'recordRead',
+    'recordOptions',
   ]),
 );
 

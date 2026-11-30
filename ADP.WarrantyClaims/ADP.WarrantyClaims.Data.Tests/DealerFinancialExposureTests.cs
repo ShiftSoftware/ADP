@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
+using ShiftSoftware.ADP.Models.Enums;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs.Financial;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs.WarrantyClaim;
 using ShiftSoftware.ShiftEntity.Core;
@@ -14,8 +15,9 @@ namespace ShiftSoftware.ADP.WarrantyClaims.Data.Tests;
 /// <para>
 /// <b>What this protects.</b> <c>DealerFinancialListDTO</c> is declared
 /// <c>: DistributorFinancialListDTO { }</c> - an empty subclass that adds and removes nothing. Six
-/// distributor-side figures (and the margin computed from them) are withheld from the dealer audience purely by the mapper, and the
-/// entity carries a real value for every one of them. If those six stop being withheld, the
+/// distributor-side figures and two of the manufacturer's (and the two figures computed from them) are withheld from the
+/// dealer audience purely by the mapper, and the entity carries a real value for every one of them. If those eight stop
+/// being withheld, the
 /// endpoint still returns <b>200</b>, the response shape is <b>unchanged</b>, and <b>no compiler
 /// diagnostic fires</b> - the only symptom is that dealers begin receiving the distributor's margin
 /// figures. That is a data-exposure regression with no natural alarm, which is why it gets a
@@ -34,9 +36,8 @@ namespace ShiftSoftware.ADP.WarrantyClaims.Data.Tests;
 public class DealerFinancialExposureTests
 {
     /// <summary>
-    /// The complete set of members withheld from dealers: the six <c>.ForMember(..., x =&gt; x.Ignore())</c>
-    /// calls of the original host's dealer map (the extraction carried five; TotalClaimAmountDistributor was
-    /// restored later), plus DistributorMargin, which is computed from TotalClaimAmountDistributor.
+    /// The complete set of members withheld from dealers: the eight <c>.ForMember(..., x =&gt; x.Ignore())</c>
+    /// calls of the dealer map, plus DistributorMargin and RealizedGainsAndLosses, which are computed from two of them.
     /// </summary>
     private static readonly string[] WithheldFromDealer =
     {
@@ -47,6 +48,9 @@ public class DealerFinancialExposureTests
         "PartsTotalAmountDistributor",
         "TotalClaimAmountDistributor",
         "DistributorMargin",
+        "ManufacturerStatus",
+        "ManufacturerSettledTotalClaimAmount",
+        "RealizedGainsAndLosses",
     };
 
     /// <summary>
@@ -69,13 +73,15 @@ public class DealerFinancialExposureTests
         VIN_CD = "C",
         VIN_VIS = "D",
 
-        // ---- the six that must NOT reach a dealer (DistributorMargin is computed from the last one) ----
+        // ---- the eight that must NOT reach a dealer (DistributorMargin and RealizedGainsAndLosses are computed from them) ----
         DistComment1 = "MUST-NOT-LEAK",
         HourTotalDistributor = 11.11m,
         LaborTotalAmountDistributor = 2222.22m,
         SubletTotalAmountDistributor = 3333.33m,
         PartsTotalAmountDistributor = 4444.44m,
         TotalClaimAmountDistributor = 5555.55m,
+        ManufacturerStatus = WarrantyManufacturerClaimStatus.Paid,
+        ManufacturerSettledTotalClaimAmount = 6666.66m,
 
         // Shared: the dealer's own total. With it set, the distributor list's margin has a value, so a dealer
         // margin that is not null is observable.
@@ -147,8 +153,9 @@ public class DealerFinancialExposureTests
             .OrderBy(x => x, StringComparer.Ordinal)
             .ToArray();
 
+        // AllGainsAndLosses counts a missing settlement as 0, so on the dealer list it is the dealer's own total.
         Assert.Equal(
-            WithheldFromDealer.OrderBy(x => x, StringComparer.Ordinal).ToArray(),
+            WithheldFromDealer.Append("AllGainsAndLosses").OrderBy(x => x, StringComparer.Ordinal).ToArray(),
             differing);
     }
 

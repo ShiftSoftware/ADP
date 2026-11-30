@@ -2,18 +2,20 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using ShiftSoftware.ADP.Cases.Data.Entities;
 using ShiftSoftware.ADP.Cases.Shared.DTOs.Certificate;
+using ShiftSoftware.ADP.Cases.Data;
 using ShiftSoftware.ADP.ClaimableItems.API.Extensions;
 using ShiftSoftware.ADP.ClaimableItems.Data.Repositories;
 using ShiftSoftware.ADP.ClaimableItems.Shared.DTOs.ItemClaim;
 using ShiftSoftware.ADP.ClaimableItems.Shared.DTOs.ItemClaimCertificate;
+using ShiftSoftware.ShiftEntity.EFCore;
 using ShiftSoftware.ShiftEntity.Model;
 using ShiftSoftware.ShiftEntity.Web;
 
 namespace ShiftSoftware.ADP.ClaimableItems.API.Controllers;
 
 /// <summary>
-/// Item-claim certificate CRUD + the batch Invoice endpoint. Moved from the original host application (Phase 2 Slice 6);
-/// routes/EntitySet name preserved via the controller name + route-prefix convention.
+/// Item-claim certificate CRUD + the batch Invoice endpoint. Routes and the EntitySet name are frozen
+/// via the controller name + route-prefix convention.
 /// </summary>
 [Route("[controller]")]
 public class ItemClaimCertificateController : ShiftEntitySecureControllerAsync<ItemClaimCertificateRepository, Certificate, CertificateListDTO, ItemClaimCertificateDTO>
@@ -33,10 +35,16 @@ public class ItemClaimCertificateController : ShiftEntitySecureControllerAsync<I
 
         try
         {
-            await this.repository.Invoice(items, invoiceDate);
+            try
+            {
+                await this.repository.Invoice(items, invoiceDate);
+            }
+            catch (AfterCommitException saved)
+            {
+                return Ok(SavedWithFailure.Answer(saved, items.Select(x => new ItemClaimListDTO { }), HttpContext.RequestServices));
+            }
 
-            // NOTE: the original host implementation wrapped the response as WarrantyClaimListDTO instances (a wire
-            // quirk); the Entity payload is a list of default-valued DTOs the client never reads.
+            // NOTE: the Entity payload is a list of default-valued DTOs the client never reads.
             return Ok(new ShiftEntityResponse<IEnumerable<ItemClaimListDTO>>()
             {
                 Entity = items.Select(x => new ItemClaimListDTO { })

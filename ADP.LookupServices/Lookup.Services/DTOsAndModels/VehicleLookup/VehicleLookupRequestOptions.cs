@@ -73,6 +73,20 @@ public class VehicleLookupRequestOptions
     /// one read per such VIN. Off by default, so bulk runs and reports pay nothing and see no new field.
     /// </summary>
     public bool DecodeUnauthorizedVin { get; set; }
+    /// <summary>
+    /// Whether to return <see cref="VehicleLookupDTO.ManufacturerRecord"/> for a VIN that has a manufacturer
+    /// record. Off by default, so an endpoint that does not ask returns no such field. What the host's
+    /// <see cref="ManufacturerRecordOptions"/> take from the record does not depend on this switch.
+    /// </summary>
+    public bool IncludeManufacturerRecord { get; set; }
+
+    /// <summary>
+    /// Which source wins per field, for this request only. Null (the default) leaves the host's
+    /// <see cref="LookupOptions.ManufacturerRecord"/> in force. A host sets it to let some callers see what the
+    /// manufacturer's record would fill before it fills it for every caller, or to give one endpoint the
+    /// distributor's values untouched.
+    /// </summary>
+    public ManufacturerRecordOptions ManufacturerRecord { get; set; }
 
     /// <summary>
     /// When true, the service item evaluator records a structured

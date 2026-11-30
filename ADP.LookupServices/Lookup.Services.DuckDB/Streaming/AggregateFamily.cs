@@ -137,6 +137,8 @@ public static class AggregateFamilies
         AggregateFamily.Of<BrokerInitialVehicleModel>("BrokerInitialVehicle", (a, m) => a.BrokerInitialVehicles.Add(m), "Deleted = false");
     public static readonly AggregateFamily BrokerInvoice =
         AggregateFamily.Of<BrokerInvoiceModel>("BrokerInvoice", (a, m) => a.BrokerInvoices.Add(m), "IsDeleted = false");
+    public static readonly AggregateFamily ManufacturerVehicleRecord =
+        AggregateFamily.Of<ManufacturerVehicleRecordModel>("ManufacturerVehicleRecord", (a, m) => a.ManufacturerRecords.Add(m), "IsDeleted = false");
 
     /// <summary>
     /// Every family the aggregate knows: the roster of a host that runs every module. A host declares
@@ -149,5 +151,6 @@ public static class AggregateFamilies
         PaidServiceInvoice, ExtendedWarranty, PaintThicknessInspection, VehicleAccessory, VehicleInspection,
         CampaignVinEntry, VehicleServiceActivation, FreeServiceItemDateShift, FreeServiceItemExcludedVIN,
         FreeServiceItemValidityOverride, WarrantyDateShift, BrokerInitialVehicle, BrokerInvoice,
+        ManufacturerVehicleRecord,
     };
 }

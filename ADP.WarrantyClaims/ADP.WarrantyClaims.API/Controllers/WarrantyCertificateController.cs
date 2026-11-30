@@ -2,11 +2,13 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using ShiftSoftware.ADP.Cases.Data.Entities;
 using ShiftSoftware.ADP.Cases.Shared.DTOs.Certificate;
+using ShiftSoftware.ADP.Cases.Data;
 using ShiftSoftware.ADP.WarrantyClaims.API.Extensions;
 using ShiftSoftware.ADP.WarrantyClaims.Data.Repositories;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs.Certificate;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs.WarrantyClaim;
 using ShiftSoftware.ShiftEntity.Model;
+using ShiftSoftware.ShiftEntity.EFCore;
 using ShiftSoftware.ShiftEntity.Web;
 using ShiftSoftware.ShiftIdentity.Core.DTOs.User;
 using ShiftSoftware.TypeAuth.Core;
@@ -35,7 +37,14 @@ public class WarrantyCertificateController : ShiftEntitySecureControllerAsync<Wa
 
         try
         {
-            await this.repository.Invoice(items, invoiceDate);
+            try
+            {
+                await this.repository.Invoice(items, invoiceDate);
+            }
+            catch (AfterCommitException saved)
+            {
+                return Ok(SavedWithFailure.Answer(saved, items.Select(x => new WarrantyClaimListDTO { }), HttpContext.RequestServices));
+            }
 
             return Ok(new ShiftEntityResponse<IEnumerable<WarrantyClaimListDTO>>()
             {

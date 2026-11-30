@@ -43,6 +43,7 @@ public static class ClaimableItemsApiExtensions
 
         services.AddScoped<ShiftDbContext>(sp => sp.GetRequiredService<TDbContext>());
         services.RegisterShiftRepositories(typeof(DataMarker).Assembly);
+        services.AddItemClaimHistory<TDbContext>();
 
         // Register the module's assemblies so the consumer doesn't have to. Both Data AND Shared
         // are added as data assemblies because the FluentValidation validators live colocated with
@@ -61,7 +62,7 @@ public static class ClaimableItemsApiExtensions
             services.Configure<TypeAuthAspNetCoreOptions>(o => o.AddActionTree<ClaimableItemsActionTree>());
 
         // Contribute the module's entity configuration to the consumer's DbContext at model-build time.
-        // The schema is captured here (null for the original host application → keep dbo; "ClaimableItems" for the sample).
+        // The schema is captured here (null → keep dbo; "ClaimableItems" for the sample).
         services.AddSingleton<IModelBuildingContributor>(new ClaimableItemsModelBuildingContributor(options.Schema));
 
         services.Configure<MvcOptions>(mvcOptions =>
@@ -86,6 +87,7 @@ public static class ClaimableItemsApiExtensions
         services.AddSingleton(new Data.ClaimableItemsDataOptions
         {
             PostClaimModificationAction = options.PostClaimModificationAction,
+            CertifyingAction = options.CertifyingAction,
             ContractPeriodicMileageMargin = options.ContractPeriodicMileageMargin,
             IssueContractAction = options.IssueContractAction,
             CancelContractAction = options.CancelContractAction,

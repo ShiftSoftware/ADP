@@ -26,7 +26,7 @@ namespace ShiftSoftware.ADP.Menus.Sync.Extensions;
 ///    carries <c>UpdateReference</c> fan-outs onto the menu documents that embed it.
 ///
 /// Call <see cref="AddMenuReplications{TDbContext}"/> from inside the consumer's
-/// <c>AddShiftEntityCosmosDbReplicationTrigger</c> callback, passing the Cosmos client. A read-only
+/// <c>AddShiftEntityCosmosDbReplicationOnSave</c> callback, passing the Cosmos client. A read-only
 /// consumer — one fed by its own sync agent — simply does not call it, so the module replicates
 /// nothing. That is the extension point that keeps the module usable both ways, matching
 /// <c>AddClaimableItemsReplication</c> and <c>AddWarrantyClaimsReplication</c>.

@@ -304,7 +304,11 @@ public static class SnapshotPublisher
         // The gate's memory, read once: compared against the baseline immediately below, and
         // carried into the new manifest if one is written. One read, so the set that decides
         // and the set that is committed cannot differ.
-        var sourceStamps = store.ReadAllSourceFileStamps().Select(PublishedSourceStamp.From).ToList();
+        //
+        // A scoped set carries none: nothing is rebuilt from it, and the stamps name every feed's file.
+        var sourceStamps = options.ScopedToItsTables
+            ? []
+            : store.ReadAllSourceFileStamps().Select(PublishedSourceStamp.From).ToList();
 
         // Stamps are a third reason to rewrite, alongside an export and a catalog change.
         //
@@ -820,15 +824,23 @@ public static class SnapshotPublisher
         // Cosmos read cursors ride the same road, for the same reason and with more at stake: a
         // cursor lost on rebuild does not cost one re-read of one file, it costs a full re-read of
         // a container that only grows.
-        var sourceCursors = store.ReadAllSourceCosmosCursors()
-            .Select(PublishedSourceCursor.From)
-            .ToList();
+        //
+        // Not in a scoped set, for the reason its stamps are left out: see ScopedToItsTables.
+        var sourceCursors = options.ScopedToItsTables
+            ? []
+            : store.ReadAllSourceCosmosCursors()
+                .Select(PublishedSourceCursor.From)
+                .ToList();
 
         // And the run records, for the same reason the stamps ride here: the fact lives on the
         // agent's instance-local disk, where nothing outside the agent can read it. This section
         // is the one a health framework is meant to read.
+        //
+        // A scoped set carries the runs of its own sources only.
+        var ownSources = options.Sources.Select(source => source.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var sourceRuns = store.ReadLatestRunPerSource()
             .Select(PublishedSourceRun.From)
+            .Where(run => !options.ScopedToItsTables || ownSources.Contains(run.SourceKey))
             .ToList();
 
         var manifest = new PublishedSnapshot(

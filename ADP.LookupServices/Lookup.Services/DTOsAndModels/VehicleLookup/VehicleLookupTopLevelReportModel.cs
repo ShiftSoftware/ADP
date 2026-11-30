@@ -111,4 +111,36 @@ public class VehicleLookupTopLevelReportModel
     /// asked for it. Inferred, so it stays apart from <see cref="VehicleSpecModelYear"/>.
     /// </summary>
     public int? VinDecodeModelYear { get; set; }
+
+    /// <summary>
+    /// The Katashiki of the vehicle's manufacturer record, when the request asked for the record. It stays
+    /// apart from <see cref="IdentifiersKatashiki"/>.
+    /// </summary>
+    public string ManufacturerRecordKatashiki { get; set; }
+
+    /// <summary>The model name of the vehicle's manufacturer record.</summary>
+    public string ManufacturerRecordModelDescription { get; set; }
+
+    /// <summary>The production date of the vehicle's manufacturer record.</summary>
+    public DateTime? ManufacturerRecordProductionDate { get; set; }
+
+    /// <summary>The engine code of the vehicle's manufacturer record.</summary>
+    public string ManufacturerRecordEngineCode { get; set; }
+
+    /// <summary>The transmission code of the vehicle's manufacturer record.</summary>
+    public string ManufacturerRecordTransmissionCode { get; set; }
+
+    /// <summary>The exterior colour code of the vehicle's manufacturer record.</summary>
+    public string ManufacturerRecordExteriorColorCode { get; set; }
+
+    /// <summary>The interior colour code of the vehicle's manufacturer record.</summary>
+    public string ManufacturerRecordInteriorColorCode { get; set; }
+
+    /// <summary>The source of the vehicle's manufacturer record.</summary>
+    public string ManufacturerRecordSource { get; set; }
+
+    /// <summary>
+    /// The fields of this row whose value was taken from the manufacturer record, separated by a comma.
+    /// </summary>
+    public string ManufacturerRecordUsedFor { get; set; }
 }

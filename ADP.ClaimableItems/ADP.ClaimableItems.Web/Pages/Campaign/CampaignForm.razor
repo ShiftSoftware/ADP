@@ -118,14 +118,14 @@
                 <MudCardContent>
                     <MudStack Spacing="10">
                         <MudTextFieldExtended Label="Header"
-                                              AutoGrow
+                                              Sizing="InputSizing.Auto"
                                               Lines="3"
                                               MaxLines="10"
                                               For="() => TheItem.CertificatePrintoutHeader"
                                               @bind-Value="TheItem.CertificatePrintoutHeader" />
 
                         <MudTextFieldExtended Label="Body"
-                                              AutoGrow
+                                              Sizing="InputSizing.Auto"
                                               Lines="10"
                                               MaxLines="20"
                                               For="() => TheItem.CertificatePrintoutBody"

@@ -192,6 +192,10 @@ public class CosmosVehicleLookupStorageService : IVehicleLookupStorageService
             .Select(x => ((JObject)x).ToObject<ExtendedWarrantyModel>())
             .Where(x => !(x?.IsDeleted ?? false) && (x?.IsActive ?? false)).ToList();
 
+        companyData.ManufacturerRecords = items.Where(x => x.ItemType.ToString() == ModelTypes.ManufacturerVehicleRecord)
+            .Select(x => ((JObject)x).ToObject<ManufacturerVehicleRecordModel>())
+            .Where(x => !(x?.IsDeleted ?? false)).ToList();
+
         return companyData;
     }
 

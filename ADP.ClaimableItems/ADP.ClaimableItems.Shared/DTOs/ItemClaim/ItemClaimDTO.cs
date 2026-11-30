@@ -1,3 +1,4 @@
+using ShiftSoftware.ADP.Cases.Shared.DTOs;
 using ShiftSoftware.ADP.Models.Enums;
 using ShiftSoftware.ShiftEntity.Model.Dtos;
 using System.Text.Json.Serialization;
@@ -5,8 +6,7 @@ using System.Text.Json.Serialization;
 namespace ShiftSoftware.ADP.ClaimableItems.Shared.DTOs.ItemClaim;
 
 /// <summary>
-/// Item-claim form/view DTO. Moved VERBATIM from the original host application's Services.Shared.DTOs.ItemClaim (Phase 2
-/// Slice 5) — property names/converters are frozen (admin UI + UpdateStatus flows).
+/// Item-claim form/view DTO. Property names/converters are frozen (admin UI + UpdateStatus flows).
 /// </summary>
 public class ItemClaimDTO : ShiftEntityViewAndUpsertDTO
 {
@@ -40,4 +40,7 @@ public class ItemClaimDTO : ShiftEntityViewAndUpsertDTO
     public string? DistributorErrorMessage { get; set; }
 
     public bool ReSubmitForDistributorReview { get; set; }
+
+    /// <summary>Newest first. Read-only: a save ignores it.</summary>
+    public List<CaseStatusHistoryDTO<ClaimStatus>> StatusHistory { get; set; } = new();
 }

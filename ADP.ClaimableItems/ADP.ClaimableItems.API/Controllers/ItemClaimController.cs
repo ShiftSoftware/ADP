@@ -1,14 +1,23 @@
-﻿using Microsoft.AspNetCore.Http;
+﻿using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Localization;
 using Microsoft.Extensions.Options;
+using ShiftSoftware.ADP.Cases.Data;
+using ShiftSoftware.ADP.Cases.Shared;
+using ShiftSoftware.ADP.Cases.Shared.DTOs;
+using ShiftSoftware.ADP.Cases.Shared.Enums;
 using ShiftSoftware.ADP.ClaimableItems.API.Extensions;
 using ShiftSoftware.ADP.ClaimableItems.Data.Entities;
 using ShiftSoftware.ADP.ClaimableItems.Data.Repositories;
 using ShiftSoftware.ADP.ClaimableItems.Shared.DTOs.ItemClaim;
 using ShiftSoftware.ADP.ClaimableItems.Shared.Localization;
+using ShiftSoftware.ShiftEntity.Core;
 using ShiftSoftware.ShiftEntity.Core.Services;
+using ShiftSoftware.ShiftEntity.EFCore;
 using ShiftSoftware.ShiftEntity.Model;
 using ShiftSoftware.ShiftEntity.Model.Dtos;
 using ShiftSoftware.ShiftEntity.Web;
@@ -19,8 +28,8 @@ namespace ShiftSoftware.ADP.ClaimableItems.API.Controllers;
 
 /// <summary>
 /// The item-claim controller, including the production hot path <c>POST {prefix}/ItemClaim/claim</c>
-/// that the ADP vehicle-item-claim-form web component submits to. Moved from the original host application (Phase 2 Slice 5)
-/// with the wire contract FROZEN: multipart <c>payload</c> (LookupServices ItemClaimDTO JSON) +
+/// that the ADP vehicle-item-claim-form web component submits to. The wire contract is FROZEN:
+/// multipart <c>payload</c> (LookupServices ItemClaimDTO JSON) +
 /// repeated <c>document</c> files; 200 → <c>{Success, ID}</c>; error → <c>{Success:false, Message}</c>;
 /// HMAC signature validated against the host's <c>ADPSigningSecreteKey</c> configuration value.
 /// Org-specific concerns are consumer seams: <see cref="IItemClaimQRValidator"/> (QR/voucher policy)
@@ -95,8 +104,8 @@ public class ItemClaimController : ShiftEntitySecureControllerAsync<ItemClaimRep
     [HttpPost("claim")]
     public async Task<ActionResult<ShiftEntityResponse<ItemClaimDTO>>> Claim([FromForm] string payload, [FromForm] IFormFile[] document)
     {
-        // The original endpoint carried [TypeAuth(..., Claiming, Write)] — the node is consumer-owned
-        // (D9), so the equivalent check runs imperatively against the options-supplied action.
+        // The Claiming node is consumer-owned (D9), so the Write check runs imperatively against the
+        // options-supplied action.
         if (options.Value.EnableClaimableItemsActionTreeAuthorization &&
             options.Value.ClaimingAction is not null &&
             !typeAuthService.Can(options.Value.ClaimingAction, Access.Write))
@@ -221,7 +230,23 @@ public class ItemClaimController : ShiftEntitySecureControllerAsync<ItemClaimRep
 
                 this.repository.Add(item);
 
-                await this.repository.SaveChangesAsync();
+                try
+                {
+                    await this.repository.SaveChangesAsync();
+                }
+                catch (AfterCommitException saved)
+                {
+                    // The claim is saved: a failure here must not send the user to claim it again.
+                    SavedWithFailure.Log(saved, HttpContext.RequestServices);
+
+                    return Ok(new
+                    {
+                        Success = true,
+                        ID = item.ID.ToString(),
+                        Message = saved.SavedMessage(),
+                        SavedWithFailure = true,
+                    });
+                }
 
                 var tokenResult = await this.PrintToken(item.ID.ToString()) as OkObjectResult;
 
@@ -229,8 +254,8 @@ public class ItemClaimController : ShiftEntitySecureControllerAsync<ItemClaimRep
                 {
                     Success = true,
                     ID = item.ID.ToString(),
-                    //PrintURL intentionally not returned — matches the deployed host behavior (it was
-                    //commented out there; the web component's print box only fires when it's present).
+                    //PrintURL intentionally not returned (the web component's print box only fires when it's
+                    //present).
                 });
             }
             catch (ShiftEntityException ex)
@@ -250,19 +275,82 @@ public class ItemClaimController : ShiftEntitySecureControllerAsync<ItemClaimRep
     [HttpPost("UpdateStatus/{actionType}/{inputText?}")]
     public async Task<IActionResult> ProcessBatchAction([FromBody] ShiftSoftware.ShiftEntity.Model.Dtos.SelectStateDTO<ItemClaimListDTO> selectedItems, [FromRoute] ShiftSoftware.ADP.Cases.Shared.Enums.UpdateStatusActionTypes actionType, [FromRoute] string? inputText)
     {
+        // An unknown action in the route binds as the enum's zero, SubmitToDistributor.
+        if (ModelState.GetFieldValidationState(nameof(actionType)) == ModelValidationState.Invalid)
+            return BadRequest(new ShiftEntityResponse<ItemClaimListDTO> { Message = new Message("Operation Prevented", "Unknown action.") });
+
         var items = await this.GetSelectedEntitiesAsync(selectedItems);
 
         try
         {
-            await this.repository.UpdateClaimStatusAsync(items, actionType, inputText);
+            try
+            {
+                await this.repository.UpdateClaimStatusAsync(items, actionType, inputText);
+            }
+            catch (AfterCommitException saved)
+            {
+                return Ok(SavedWithFailure.Answer(saved, items.Select(x => new ItemClaimListDTO { }), HttpContext.RequestServices));
+            }
 
-            // NOTE: the original host implementation wrapped the response as WarrantyClaimListDTO instances (a wire
-            // quirk); the Entity payload is a list of default-valued DTOs the client never reads.
-            // The module returns default ItemClaimListDTOs instead — reviewed micro-deviation.
+            // NOTE: the Entity payload is a list of default-valued ItemClaimListDTOs the client never reads.
             return Ok(new ShiftEntityResponse<IEnumerable<ItemClaimListDTO>>()
             {
                 Entity = items.Select(x => new ItemClaimListDTO { })
             });
+        }
+        catch (ShiftEntityException ex)
+        {
+            return StatusCode(ex.HttpStatusCode, new ShiftEntityResponse<ItemClaimDTO>
+            {
+                Message = ex.Message,
+                Additional = ex.AdditionalData,
+            });
+        }
+    }
+
+    /// <summary>
+    /// UpdateStatus for one claim, from its form: submitting it, accepting it, returning it with an error or rejecting
+    /// it. Answers with the claim as it now reads.
+    /// </summary>
+    [HttpPost("{key}/action/{actionType}")]
+    [Authorize]
+    public async Task<IActionResult> ApplyAction(string key, [FromRoute] UpdateStatusActionTypes actionType, [FromBody] CaseActionDTO? action)
+    {
+        if (ModelState.GetFieldValidationState(nameof(actionType)) == ModelValidationState.Invalid || !ClaimActionAccess.IsFormAction(actionType))
+            return BadRequest(new ShiftEntityResponse<ItemClaimDTO> { Message = new Message("Operation Prevented", "Unknown action.") });
+
+        if (!Can(Access.Read))
+            return Forbid();
+
+        return await RespondAsync(key, id => this.repository.ApplyActionAsync(id, actionType, action?.Comment));
+    }
+
+    /// <summary>Adds a note to a claim: a history line that moves nothing. Answers with the claim as it now reads.</summary>
+    [HttpPost("{key}/note")]
+    [Authorize]
+    public async Task<IActionResult> AddNote(string key, [FromBody] CaseActionDTO? note)
+    {
+        if (!Can(Access.Write))
+            return Forbid();
+
+        return await RespondAsync(key, id => this.repository.AddNoteAsync(id, note?.Comment));
+    }
+
+    private bool Can(Access access) =>
+        !options.Value.EnableClaimableItemsActionTreeAuthorization || options.Value.ClaimingAction is not { } action || typeAuthService.Can(action, access);
+
+    private async Task<IActionResult> RespondAsync(string key, Func<long, Task<ItemClaim>> apply)
+    {
+        var id = HttpContext.RequestServices.GetRequiredService<IHashIdService>().Decode<ItemClaimDTO>(key);
+
+        try
+        {
+            return Ok(new ShiftEntityResponse<ItemClaimDTO>(await this.repository.ViewAsync(await apply(id))));
+        }
+        catch (AfterCommitException saved)
+        {
+            // The repository saved before the step that failed, so the claim reads as it now is.
+            return Ok(SavedWithFailure.Answer(saved, await this.repository.ViewAsync((await this.repository.FindAsync(id))!), HttpContext.RequestServices));
         }
         catch (ShiftEntityException ex)
         {

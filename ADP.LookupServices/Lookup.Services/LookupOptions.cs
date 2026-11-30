@@ -345,6 +345,12 @@ public class LookupOptions
     public bool ShowPartLookupStockQauntity { get; set; } = false;
     /// <summary>Whether the manufacturer part lookup feature is enabled.</summary>
     public bool EnableManufacturerLookup { get; set; }
+
+    /// <summary>
+    /// How a vehicle's manufacturer record takes part in the vehicle lookup: which fields take their value
+    /// from it. The defaults take nothing, so a host without such records sees no change.
+    /// </summary>
+    public ManufacturerRecordOptions ManufacturerRecord { get; set; } = new();
     /// <summary>Whether catalog part data should only come from stock records (vs. the dedicated catalog).</summary>
     public bool CatalogPartShouldComeFromStock { get; set; }
     /// <summary>Whether to look up broker stock data for vehicles.</summary>

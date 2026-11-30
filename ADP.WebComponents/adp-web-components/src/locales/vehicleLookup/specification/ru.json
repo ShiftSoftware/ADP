@@ -30,5 +30,15 @@
   "expandDetails": "Показать подробности",
   "collapseDetails": "Скрыть подробности",
   "unauthorizedNotice": "Этот автомобиль отсутствует в записях дистрибьютора, поэтому его спецификацию показать нельзя.",
-  "decodedFromVin": "Определено по VIN"
+  "decodedFromVin": "Определено по VIN",
+  "productionYear": "Год выпуска",
+  "catalogCode": "Код каталога",
+  "engineCode": "Код двигателя",
+  "transmissionCode": "Код коробки передач",
+  "interiorTrimCode": "Код отделки салона",
+  "manufacturerRecord": "Запись производителя",
+  "greyImportUnauthorized": "Серый импорт (неавторизованный)",
+  "manufacturerRecordNotice": "Серый импорт (неавторизованный): этот автомобиль отсутствует в записях дистрибьютора. Здесь показана запись производителя об этом VIN.",
+  "recordRead": "прочитано:",
+  "recordOptions": "Опции"
 }

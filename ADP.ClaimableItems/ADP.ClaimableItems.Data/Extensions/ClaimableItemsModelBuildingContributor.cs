@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using ShiftSoftware.ADP.ClaimableItems.Data.SaveHandlers;
 using ShiftSoftware.ShiftEntity.EFCore;
 
 namespace ShiftSoftware.ADP.ClaimableItems.Data.Extensions;
@@ -22,4 +23,6 @@ public class ClaimableItemsModelBuildingContributor : IModelBuildingContributor
     {
         modelBuilder.ConfigureClaimableItemsEntities(schema);
     }
+
+    public void ConfigureSaveHandlers(SaveHandlerSet handlers) => handlers.Add<ItemClaimNumbering>();
 }

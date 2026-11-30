@@ -76,3 +76,12 @@ One row per vehicle in the top-level vehicle report: the lookup's headline field
 | VinDecodeKatashiki <div><strong>``string``</strong></div> | The base Katashiki read from the VIN of a vehicle the distributor has no record of, when the request asked for it. Inferred, so it stays apart from `IdentifiersKatashiki`. |
 | VinDecodeModelDescription <div><strong>``string``</strong></div> | The model name read from the VIN of a vehicle the distributor has no record of, when the request asked for it. Inferred, so it stays apart from `VehicleSpecModelDescription`. |
 | VinDecodeModelYear <div><strong>``int?``</strong></div> | The model year read from the VIN of a vehicle the distributor has no record of, when the request asked for it. Inferred, so it stays apart from `VehicleSpecModelYear`. |
+| ManufacturerRecordKatashiki <div><strong>``string``</strong></div> | The Katashiki of the vehicle's manufacturer record, when the request asked for the record. It stays apart from `IdentifiersKatashiki`. |
+| ManufacturerRecordModelDescription <div><strong>``string``</strong></div> | The model name of the vehicle's manufacturer record. |
+| ManufacturerRecordProductionDate <div><strong>``DateTime?``</strong></div> | The production date of the vehicle's manufacturer record. |
+| ManufacturerRecordEngineCode <div><strong>``string``</strong></div> | The engine code of the vehicle's manufacturer record. |
+| ManufacturerRecordTransmissionCode <div><strong>``string``</strong></div> | The transmission code of the vehicle's manufacturer record. |
+| ManufacturerRecordExteriorColorCode <div><strong>``string``</strong></div> | The exterior colour code of the vehicle's manufacturer record. |
+| ManufacturerRecordInteriorColorCode <div><strong>``string``</strong></div> | The interior colour code of the vehicle's manufacturer record. |
+| ManufacturerRecordSource <div><strong>``string``</strong></div> | The source of the vehicle's manufacturer record. |
+| ManufacturerRecordUsedFor <div><strong>``string``</strong></div> | The fields of this row whose value was taken from the manufacturer record, separated by a comma. |

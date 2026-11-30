@@ -82,6 +82,17 @@ public class VehicleLookupDTO
     public VehicleVinDecodeDTO VinDecode { get; set; }
 
     /// <summary>
+    /// What the manufacturer says about this VIN, for an authorized and an unauthorized vehicle alike. Set only
+    /// when the request asked for it and the host has such a record. It never makes a VIN authorized. It is kept
+    /// apart from the distributor's record: <see cref="Identifiers"/> and <see cref="VehicleSpecification"/>
+    /// take from it only the fields named in <see cref="VehicleManufacturerRecordDTO.UsedFor"/>, and nothing
+    /// for a VIN the distributor has no record of.
+    /// </summary>
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public VehicleManufacturerRecordDTO ManufacturerRecord { get; set; }
+
+    /// <summary>
     /// The vehicle's <see cref="VehicleWarrantyDTO">warranty information</see> including start/end dates and extended warranty.
     /// </summary>
     public VehicleWarrantyDTO Warranty { get; set; }

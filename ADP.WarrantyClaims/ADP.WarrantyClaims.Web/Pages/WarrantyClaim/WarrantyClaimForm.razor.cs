@@ -1,5 +1,6 @@
 ﻿using Microsoft.AspNetCore.Components;
 using MudBlazor;
+using ShiftSoftware.ADP.WarrantyClaims.Shared;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.Constants;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs.WarrantyClaim;
@@ -97,6 +98,7 @@ public partial class WarrantyClaimForm
 
     private bool canEditCurrencyRate = false;
     private bool missingCurrencyRate = false;
+    private bool missingLaborRate = false;
 
     // Dealer-side amount inputs take the decimals of the claim's currency.
     private string AmountFormat
@@ -138,10 +140,12 @@ public partial class WarrantyClaimForm
 
             TheItem.Currency = currency.Currency;
             TheItem.CurrencyRate = currency.CurrencyRate;
-            TheItem.LaborRate = currency.LaborRate;
+            TheItem.LaborRate = currency.LaborRate ?? 0;
+            TheItem.LaborRateDistributor = currency.LaborRateDistributor;
 
             canEditCurrencyRate = currency.CanEditRate;
             missingCurrencyRate = currency.CurrencyRate is null;
+            missingLaborRate = currency.LaborRate is null && !missingCurrencyRate;
         }
         catch
         {
@@ -250,6 +254,12 @@ public partial class WarrantyClaimForm
     }
 
     private bool IsDeliveryDateLocked => this.DeliveryDateEvaluation?.VerifiedDate is not null;
+
+    private bool ShowsSavedClaim => Mode == FormModes.View && !string.IsNullOrWhiteSpace(TheItem.ID);
+
+    private bool CanAddNote =>
+        WarrantyClaimAccess.CanAddNote(TheItem.ClaimStatus, isDistributor)
+        && (WCOptions.Value.WarrantyClaimAction is not { } action || TypeAuthService.CanWrite(action));
 
     private void PreDeliveryChanged(bool v)
     {
@@ -510,8 +520,7 @@ public partial class WarrantyClaimForm
 
         try
         {
-            // Phase 3 Slice 3.3: the module API now serves the rates (IWarrantyRatesStore) — the form no
-            // longer reads the host's own Setting route.
+            // The module API serves the rates (IWarrantyRatesStore).
             var warrantyRates = await this.Http.GetFromJsonAsync<WarrantyRatesDTO>("WarrantyClaim/current-rates");
 
             // PRR1 / exchange rates are required by WarrantyClaimValidator (NotEmpty rejects 0) but have

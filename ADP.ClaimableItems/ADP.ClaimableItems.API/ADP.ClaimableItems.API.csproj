@@ -14,13 +14,11 @@
 		<PackageId>ShiftSoftware.ADP.ClaimableItems.API</PackageId>
 		<Title>ShiftSoftware ADP.ClaimableItems — API</Title>
 		<Description>ASP.NET Core controllers, extensions and registration helpers for the ShiftSoftware ADP.ClaimableItems package — the claimable-items / service-campaign authoring module.</Description>
-		<Copyright>Copyright (c) Shift Software 2026</Copyright>
 		<PackageProjectUrl>https://github.com/ShiftSoftware/ADP</PackageProjectUrl>
 		<PackageIcon>icon.png</PackageIcon>
 		<RepositoryUrl>https://github.com/ShiftSoftware/ADP</RepositoryUrl>
 		<RepositoryType>git</RepositoryType>
 		<PackageTags>shift;shiftsoftware;adp;claimableitems;campaign;automotive;service;aspnetcore</PackageTags>
-		<PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
 	</PropertyGroup>
 
 	<ItemGroup>
@@ -29,8 +27,8 @@
 
 	<ItemGroup>
 		<FrameworkReference Include="Microsoft.AspNetCore.App" />
-		<PackageReference Include="ShiftSoftware.ShiftEntity.Web" Version="2026.11.8.1" />
-		<PackageReference Include="ShiftSoftware.TypeAuth.AspNetCore" Version="2.0.2" />
+		<PackageReference Include="ShiftSoftware.ShiftEntity.Web" Version="2026.11.24.1" />
+		<PackageReference Include="ShiftSoftware.TypeAuth.AspNetCore" Version="2.0.4" />
 		<!-- The claim hot path deserializes/validates the LookupServices ItemClaimDTO payload + HMAC
 		     signature (Phase 2 Slice 5). The contract stays on LookupServices untouched (D15).
 		     ADP-internal convention: source project in-repo, published package when packed standalone. -->

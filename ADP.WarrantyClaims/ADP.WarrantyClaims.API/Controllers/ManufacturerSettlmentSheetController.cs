@@ -1,9 +1,11 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
+using ShiftSoftware.ADP.Cases.Data;
 using ShiftSoftware.ADP.WarrantyClaims.API.Extensions;
 using ShiftSoftware.ADP.WarrantyClaims.Data.Repositories;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs.ManufacturerSettlmentSheet;
+using ShiftSoftware.ShiftEntity.EFCore;
 using ShiftSoftware.ShiftEntity.Web;
 using ShiftSoftware.TypeAuth.Core;
 
@@ -60,7 +62,16 @@ public class ManufacturerSettlmentSheetController : ShiftEntitySecureControllerA
 
         var export = await manufacturerSettlmentSheetRepository.GenerateFromClaimsAsync(q, startDate, endDate, invoiceNumber);
 
-        await warrantyClaimRepository.SaveChangesAsync();
+        try
+        {
+            await warrantyClaimRepository.SaveChangesAsync();
+        }
+        catch (AfterCommitException saved)
+        {
+            // The claims are saved, so the sheet must reach the user. A file carries no message.
+            SavedWithFailure.Log(saved, HttpContext.RequestServices);
+        }
+
         export.Position = 0;
 
         if (showInBrowser)

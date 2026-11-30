@@ -74,7 +74,7 @@
                     {
                         <div style="margin-left:auto;">
                             <MudToggleGroup T="long" Value="selectedPartPriceCountryID" ValueChanged="OnSelectedPartPriceCountryChanged"
-                                            Color="Color.Primary" Rounded="true" CheckMark Dense>
+                                            Color="Color.Primary" Class="rounded-pill" CheckMark Size="Size.Small">
                                 @foreach (var country in countries)
                                 {
                                     <MudToggleItem Value="country.Id" Text="@country.Name" />

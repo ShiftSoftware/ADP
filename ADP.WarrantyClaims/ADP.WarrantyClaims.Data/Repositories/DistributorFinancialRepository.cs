@@ -4,13 +4,13 @@ using ShiftSoftware.ADP.WarrantyClaims.Data.Entities;
 using ShiftSoftware.ADP.WarrantyClaims.Data.Printing;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs.Financial;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs.WarrantyClaim;
+using ShiftSoftware.ShiftEntity.Core;
 using ShiftSoftware.ShiftEntity.EFCore;
 
 namespace ShiftSoftware.ADP.WarrantyClaims.Data.Repositories;
 
 /// <summary>
-/// The distributor-side financial analytics repository over the warranty claim. Moved from the
-/// original host application (Phase 3 Slice 3.5, D23).
+/// The distributor-side financial analytics repository over the warranty claim.
 /// </summary>
 /// <remarks>
 /// Printing (<see cref="PrintAsync"/>) renders the embedded FinancialReport template (overridable via
@@ -24,6 +24,14 @@ public class DistributorFinancialRepository : ShiftRepository<ShiftDbContext, Wa
     public DistributorFinancialRepository(ShiftDbContext db) : base(db)
     {
     }
+
+    // The base also offers a save and a delete, which would write the whole claim, its status included, past the
+    // claim repository's rules.
+    public override ValueTask<WarrantyClaim> UpsertAsync(WarrantyClaim entity, WarrantyClaimDTO dto, ActionTypes actionType, long? userId, Guid? idempotencyKey, bool disableDefaultDataLevelAccess, bool disableGlobalFilters)
+        => throw FinancialLists.ReadOnly();
+
+    public override ValueTask<WarrantyClaim> DeleteAsync(WarrantyClaim entity, long? userId, bool disableDefaultDataLevelAccess, bool disableGlobalFilters)
+        => throw FinancialLists.ReadOnly();
 
     public async Task<Stream> PrintAsync(List<DistributorFinancialListDTO> claims)
     {

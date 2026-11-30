@@ -5,10 +5,12 @@
 @using ShiftSoftware.ADP.WarrantyClaims.Shared.Constants
 @using ShiftSoftware.ADP.Models.Enums
 @using ShiftSoftware.ADP.Cases.Shared
+@using ShiftSoftware.TypeAuth.Core
 
 @inject IWarrantyClaimsCapabilityProvider capabilityProvider
 @inject IOptions<WarrantyClaimsWebOptions> WCOptions
 @inject HttpClient Http
+@inject ITypeAuthService TypeAuthService
 
 @inherits ShiftForm<WarrantyClaimForm, WarrantyClaimDTO>
 
@@ -24,6 +26,19 @@
                  OnTaskStart="OnTaskStart"
                  @bind-Key="@Key">
 
+    <ToolbarStartTemplate>
+        <ClaimActionButtons T="WarrantyClaimDTO"
+                            Endpoint="@(WCOptions.Value.ResolvedRoutePrefix + "WarrantyClaim")"
+                            Id="@TheItem.ID"
+                            Status="TheItem.ClaimStatus"
+                            IsDistributor="isDistributor"
+                            CanAddNote="CanAddNote"
+                            ClaimName="@($"Claim {TheItem.ClaimNumber}")"
+                            Visible="ShowsSavedClaim && !TheItem.IsDeleted"
+                            OnApplied="() => OnTaskFinished(FormTasks.Fetch)" />
+    </ToolbarStartTemplate>
+
+    <ChildContent>
     <MudGrid Spacing="4">
 
         @if (loadingRates)
@@ -62,6 +77,29 @@
                         <div style="display: flex; align-items: center; gap: 10px;">
                             <MudIcon Icon="@Icons.Material.Outlined.Error" />
                             No rate to USD is set for @TheItem.Currency — a claim cannot be saved until it is added on the Warranty Rates page.
+                        </div>
+                        <div>
+                            <MudButton Variant="Variant.Outlined"
+                                       Color="Color.Error"
+                                       StartIcon="@Icons.Material.Filled.Refresh"
+                                       Size="Size.Small"
+                                       OnClick="@(async () => await LoadClaimCurrency())">
+                                Retry
+                            </MudButton>
+                        </div>
+                    </div>
+                </MudAlert>
+            </MudItem>
+        }
+
+        @if (missingLaborRate)
+        {
+            <MudItem lg="12" md="12" sm="12" xs="12">
+                <MudAlert Severity="Severity.Error" NoIcon>
+                    <div style="display: flex ;align-items: center; justify-content: space-between;">
+                        <div style="display: flex; align-items: center; gap: 10px;">
+                            <MudIcon Icon="@Icons.Material.Outlined.Error" />
+                            No labor rate is set for @TheItem.Currency — a claim cannot be saved until it is added on the Labor Rates page.
                         </div>
                         <div>
                             <MudButton Variant="Variant.Outlined"
@@ -751,6 +789,12 @@
                         @if (isDistributor)
                         {
                             <MudItem lg="2" md="3" sm="6" xs="12">
+                                <MudField Variant="Variant.Outlined" Label="Distributor Labor Rate">
+                                    @((TheItem.LaborRateDistributor ?? TheItem.LaborRateUSD).ToCurrencyFormat())
+                                </MudField>
+                            </MudItem>
+
+                            <MudItem lg="2" md="3" sm="6" xs="12">
                                 <MudField Variant="Variant.Outlined" Label="Distributor Labor Total (Hrs)">
                                     @TheItem.HourTotalDistributor
                                 </MudField>
@@ -1326,7 +1370,9 @@
                             </MudField>
                         </MudItem>
 
-                        @if (!DocumentCurrency.IsUSD(TheItem.Currency))
+                        @* The rate and the USD equivalent are the distributor's: a dealer is paid in the claim's currency, and
+                           reading a lower-looking USD figure, dealers took it for what they would receive. *@
+                        @if (isDistributor && !DocumentCurrency.IsUSD(TheItem.Currency))
                         {
                             <MudItem lg="3" md="3" sm="6" xs="12">
                                 <MudNumericFieldExtended T="decimal?"
@@ -1542,6 +1588,12 @@
                 </MudCardContent>
             </MudCard>
         </MudItem>
+
+        @if (ShowsSavedClaim)
+        {
+            <CaseHistory TStatus="ClaimStatus" Lines="TheItem.StatusHistory" />
+        }
     </MudGrid>
+    </ChildContent>
 
 </ShiftEntityForm>

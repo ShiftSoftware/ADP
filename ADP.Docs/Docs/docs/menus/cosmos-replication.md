@@ -99,12 +99,12 @@ await MenuCosmosProvisioning.EnsureContainersAsync(
 ## 3. Register the save trigger
 
 ```csharp
-services.AddShiftEntityCosmosDbReplicationTrigger<DB>(x =>
+services.AddShiftEntityCosmosDbReplicationOnSave<DB>(x =>
     x.AddMenuReplications<DB>(cosmosClient));
 ```
 
-That is the whole registration. It projects every menu row on `SaveChanges`, and it also enables
-EFCore.Triggered on the context — the after-save hook replication rides on — so `AddDbContext` does not need to.
+That is the whole registration. It projects every menu row on `SaveChanges`, as part of ShiftEntity's
+save, so `AddDbContext` needs nothing more.
 
 Individual `Add…Replication` methods exist per table if a host needs to replicate a subset, but
 `AddMenuReplications` is the intended entry point.

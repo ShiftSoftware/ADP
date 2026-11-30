@@ -5,6 +5,7 @@ import type { PaintThicknessInspectionDTO } from './paint-thickness-inspection-d
 import type { PaintThicknessCertificateUrlDTO } from './paint-thickness-certificate-url-dto';
 import type { LegacyPaintThicknessDTO } from './legacy-paint-thickness-dto';
 import type { VehicleVinDecodeDTO } from './vehicle-vin-decode-dto';
+import type { VehicleManufacturerRecordDTO } from './vehicle-manufacturer-record-dto';
 import type { VehicleWarrantyDTO } from './vehicle-warranty-dto';
 import type { VehicleServiceHistoryDTO } from './vehicle-service-history-dto';
 import type { SscDTO } from './ssc-dto';
@@ -24,6 +25,7 @@ export type VehicleLookupDTO = {
     paintThickness: LegacyPaintThicknessDTO;
     isAuthorized: boolean;
     vinDecode: VehicleVinDecodeDTO;
+    manufacturerRecord: VehicleManufacturerRecordDTO;
     warranty: VehicleWarrantyDTO;
     nextServiceDate?: string;
     serviceHistory: VehicleServiceHistoryDTO[];

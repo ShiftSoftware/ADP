@@ -140,6 +140,9 @@ public class DuckDBVehicleLookupStorageService(global::DuckDB.NET.Data.DuckDBCon
 
             if (ShouldInclude(requestedItemTypes, ModelTypes.VehicleServiceActivation))
                 AssignItemsByVin(await GetVehicleServiceActivationsByVinsAsync(inClause), aggregateMap, x => x.VIN, (a, items) => a.VehicleServiceActivations = items);
+
+            if (ShouldInclude(requestedItemTypes, ModelTypes.ManufacturerVehicleRecord))
+                AssignItemsByVin(await GetManufacturerVehicleRecordsByVinsAsync(inClause), aggregateMap, x => x.VIN, (a, items) => a.ManufacturerRecords = items);
         }
 
         timer.Stop();
@@ -199,6 +202,7 @@ public class DuckDBVehicleLookupStorageService(global::DuckDB.NET.Data.DuckDBCon
         AssignItemsByVin(await GetFreeServiceItemExcludedVINsByVinsAsync(inClause), aggregateMap, x => x.VIN, (a, items) => a.FreeServiceItemExcludedVINs = items);
         AssignItemsByVin(await GetFreeServiceItemValidityOverridesByVinsAsync(inClause), aggregateMap, x => x.VIN, (a, items) => a.FreeServiceItemValidityOverrides = items);
         AssignItemsByVin(await GetWarrantyDateShiftsByVinsAsync(inClause), aggregateMap, x => x.VIN, (a, items) => a.WarrantyDateShifts = items);
+        AssignItemsByVin(await GetManufacturerVehicleRecordsByVinsAsync(inClause), aggregateMap, x => x.VIN, (a, items) => a.ManufacturerRecords = items);
 
         timer.Stop();
         Debug.WriteLine($"[DuckDBVehicleLookup] Bulk-prefetch aggregate fetch completed for {normalizedDistinctVins.Count} VIN(s) in {timer.ElapsedMilliseconds} ms.");
@@ -474,6 +478,17 @@ public class DuckDBVehicleLookupStorageService(global::DuckDB.NET.Data.DuckDBCon
     {
         return await ExecuteQueryAsync<WarrantyDateShiftModel>(
             $"SELECT * FROM VehicleWarrantyShiftDate WHERE VIN IN ({vinInClause}) AND IsDeleted = false");
+    }
+
+    #endregion
+
+    #region Manufacturer Vehicle Record
+
+    // A host without this table reads no records: the query helper returns an empty list for a missing table.
+    private async Task<List<ManufacturerVehicleRecordModel>> GetManufacturerVehicleRecordsByVinsAsync(string vinInClause)
+    {
+        return await ExecuteQueryAsync<ManufacturerVehicleRecordModel>(
+            $"SELECT * FROM ManufacturerVehicleRecord WHERE VIN IN ({vinInClause}) AND IsDeleted = false");
     }
 
     #endregion

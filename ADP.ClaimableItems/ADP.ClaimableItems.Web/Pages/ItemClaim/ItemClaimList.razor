@@ -40,10 +40,10 @@
                               Size="Size.Small"
                               StartIcon="@Icons.Material.Filled.Check"
                               DialogIcon="@Icons.Material.Filled.Check"
-                              Confirm
+                              DisableConfirmByTypingCount
                               DialogColor="Color.Success"
                               OnResult="StatusUpdateResponse"
-                              EndPoint="@($"ItemClaim/UpdateStatus/{UpdateStatusActionTypes.DistributorAccepted}")"
+                              EndPoint="@($"{CIOptions.Value.ResolvedRoutePrefix}ItemClaim/UpdateStatus/{UpdateStatusActionTypes.DistributorAccepted}")"
                               T="ItemClaimListDTO">
                     Accept
                 </ActionButton>
@@ -53,12 +53,12 @@
                               Size="Size.Small"
                               StartIcon="@Icons.Material.Filled.Warning"
                               DialogIcon="@Icons.Material.Filled.Warning"
-                              Confirm
+                              DisableConfirmByTypingCount
                               DialogTitle="Mark as Error"
                               DialogConfirmText="Save"
                               DialogColor="Color.Warning"
                               OnResult="StatusUpdateResponse"
-                              EndPoint="@($"ItemClaim/UpdateStatus/{UpdateStatusActionTypes.DistributorError}/{Uri.EscapeDataString(inputText ?? "")}")"
+                              EndPoint="@($"{CIOptions.Value.ResolvedRoutePrefix}ItemClaim/UpdateStatus/{UpdateStatusActionTypes.DistributorError}/{Uri.EscapeDataString(inputText ?? "")}")"
                               T="ItemClaimListDTO">
                     <DialogBodyTemplate>
                         <MudTextFieldExtended @bind-Value="inputText" Label="Error Message" />
@@ -73,10 +73,10 @@
                               Size="Size.Small"
                               StartIcon="@Icons.Material.Filled.Error"
                               DialogIcon="@Icons.Material.Filled.Error"
-                              Confirm
+                              DisableConfirmByTypingCount
                               DialogColor="Color.Error"
                               OnResult="StatusUpdateResponse"
-                              EndPoint="@($"ItemClaim/UpdateStatus/{UpdateStatusActionTypes.DistributorRejected}")"
+                              EndPoint="@($"{CIOptions.Value.ResolvedRoutePrefix}ItemClaim/UpdateStatus/{UpdateStatusActionTypes.DistributorRejected}")"
                               T="ItemClaimListDTO">
                     Reject
                 </ActionButton>

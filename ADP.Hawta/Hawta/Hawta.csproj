@@ -15,13 +15,11 @@
 		<PackageId>ShiftSoftware.ADP.Hawta</PackageId>
 		<Title>ShiftSoftware ADP.Hawta</Title>
 		<Description>Hawta is the ADP data-alignment engine for snapshot ingestion, change detection, publishing, and downstream replication.</Description>
-		<Copyright>Copyright (c) Shift Software 2026</Copyright>
 		<PackageProjectUrl>https://github.com/ShiftSoftware/ADP</PackageProjectUrl>
 		<PackageIcon>icon.png</PackageIcon>
 		<RepositoryUrl>https://github.com/ShiftSoftware/ADP</RepositoryUrl>
 		<RepositoryType>git</RepositoryType>
 		<PackageTags>shift;shiftsoftware;adp;hawta;data;ingestion;snapshot;alignment;sync</PackageTags>
-		<PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
 	</PropertyGroup>
 
 	<ItemGroup>
@@ -29,7 +27,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<PackageReference Include="Azure.Storage.Blobs" Version="12.30.1" />
+		<PackageReference Include="Azure.Storage.Blobs" Version="12.30.2" />
 		<PackageReference Include="DuckDB.NET.Data.Full" Version="1.5.6.1" />
 		<PackageReference Include="Microsoft.Azure.Cosmos" Version="3.64.0" />
 		<PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
