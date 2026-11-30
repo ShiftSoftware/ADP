@@ -25,7 +25,7 @@ public class StewardReplayTests
 
     /// <summary>Sibling A / sibling B (band 0.821), chain-slice C / chain-slice D (auto-merge 0.930),
     /// and one unrelated record used as a transitivity bridge.</summary>
-    private static List<RealRecord> Corpus() =>
+    internal static List<RealRecord> Corpus() =>
     [
         Rec(0, "dms", "sib-a",   "ahmed jafar salim", "7701234567"),
         Rec(1, "crm", "sib-b",   "omar jafar salim",  "7701234567"),

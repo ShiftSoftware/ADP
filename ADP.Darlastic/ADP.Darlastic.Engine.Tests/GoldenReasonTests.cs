@@ -21,7 +21,7 @@ public class GoldenReasonTests
     /// 4   — a record with nothing in common with anyone (single).
     /// 5/6 — a company line and a person sharing its phone.
     /// </summary>
-    private static List<RealRecord> Corpus() =>
+    internal static List<RealRecord> Corpus() =>
     [
         Rec(0, "src-a", "slice-1", "kestrel morrow",        "7700000101"),
         Rec(1, "src-b", "slice-2", "kestrel morrow tanager", "7700000101"),

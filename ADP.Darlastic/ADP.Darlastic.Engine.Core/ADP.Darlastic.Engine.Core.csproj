@@ -28,6 +28,10 @@
 		<None Include="Images\icon.png" Pack="true" PackagePath="\" />
 	</ItemGroup>
 
+	<ItemGroup>
+		<InternalsVisibleTo Include="ADP.Darlastic.Engine.Tests" />
+	</ItemGroup>
+
 	<!-- Shared carries the steward verdict vocabulary StewardConstraints validates against. It is a
 	     DTO/constants package with no storage dependencies, so it does not compromise this project's
 	     reason for existing. Nothing else may be added here without re-reading that sentence. -->

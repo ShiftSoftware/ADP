@@ -170,11 +170,18 @@ public static class Merge
     /// <see cref="GoldenReasons.RelationshipCats"/>) and folds them in once the clustering is
     /// final. <paramref name="evidenceOptions"/> (defaults when null) words those reasons; it changes
     /// nothing without per-golden evidence.</para>
+    ///
+    /// <para><paramref name="pairWalk"/> (null: <see cref="PairWalkOptions.Default"/>, every core) sets how many
+    /// threads score the candidate pairs. Every pair is still met, de-duplicated and handed on in block order on
+    /// the calling thread, so the result is the same for every value.</para>
     /// </summary>
     public static Result ClusterFromBlocks(IReadOnlyList<RealRecord> records, RealMatcher.BlockingResult blocking,
         double mergeThreshold = 0.90, StewardConstraints? constraints = null,
-        int catalogCap = DefaultCatalogCap, bool perGoldenEvidence = false, GoldenEvidenceOptions? evidenceOptions = null)
+        int catalogCap = DefaultCatalogCap, bool perGoldenEvidence = false, GoldenEvidenceOptions? evidenceOptions = null,
+        PairWalkOptions? pairWalk = null)
     {
+        var walk = pairWalk ?? PairWalkOptions.Default;
+        ArgumentOutOfRangeException.ThrowIfLessThan(walk.MaxDegreeOfParallelism, 1, nameof(pairWalk));
         int n = records.Count;
         var uf = new UnionFind(n);
         var settings = MatchSettings.Current;
@@ -204,7 +211,6 @@ public static class Merge
         long edges = 0;
         int vetoed = 0, suppressed = 0;
         var steward = new List<(int, int, float)>();
-        var seen = new HashSet<long>();
 
         // Flags.ConflictAwareClustering: the walk only COLLECTS auto-merge edges and the matcher's own
         // "two people" verdicts; the unions happen after it, strongest edge first, refusing any union
@@ -238,6 +244,14 @@ public static class Merge
         // the two records end up in one customer is not known until the walk is over.
         var relationshipPairs = perGoldenEvidence ? new List<(int A, int B, CaseCat Cats)>() : null;
 
+        // The walk: meet every candidate pair in block order and keep the first meeting of each, a stage at a
+        // time; score the stage on the walk's threads; then take its pairs in walk order. The candidate slots bound
+        // the unique pairs, which sizes the set and the stage.
+        long slots = 0;
+        foreach (var block in blocking.Blocks) slots += (long)block.Count * (block.Count - 1) / 2;
+        var seen = new PairSet(slots);
+        var stage = new PairStage((int)Math.Clamp(slots, 1, walk.StagePairs));
+
         foreach (var block in blocking.Blocks)
             for (int i = 0; i < block.Count; i++)
                 for (int j = i + 1; j < block.Count; j++)
@@ -246,45 +260,58 @@ public static class Merge
                     if (a == b) continue;
                     long packed = ((long)a << 32) | (uint)b;
                     if (!seen.Add(packed)) continue;
-                    double s = RealMatcher.Score(records[a], records[b], out var flags);
-
-                    var cats = CaseCategories.Categorize(records[a], records[b], s, flags);
-                    if (cats != CaseCat.None)
-                    {
-                        // Count every category the pair carries; retain the pair if ANY of its
-                        // categories still has room. A pair kept for one category carries its other
-                        // tags along, so a rare category riding on a common one stays reachable.
-                        bool keep = false;
-                        foreach (var c in CaseCategories.All)
-                            if ((cats & c) != 0)
-                            {
-                                catCounts[c]++;
-                                if (catKept[c] < catalogCap) { catKept[c]++; keep = true; }
-                            }
-                        if (keep) catalog.Add(new CatalogEntry(a, b, (float)s, flags, cats));
-                        if (relationshipPairs is not null && (cats & GoldenReasons.RelationshipCats) != 0)
-                            relationshipPairs.Add((a, b, cats));
-                    }
-
-                    if (cannotLink is not null && (flags & CannotLinkFlags) != 0) AddCannotLink(a, b);
-
-                    if (s >= mergeThreshold)
-                    {
-                        // A steward who said "different" outranks the score on THIS edge.
-                        if (forcedSeparate.Contains(packed)) { vetoed++; continue; }
-                        if (deferred is not null) { deferred.Add((a, b, s, flags)); continue; }
-                        uf.Union(a, b); edges++;
-                        // Recorded even when the Union is redundant (both already joined via a
-                        // third record): corroborating edges are evidence a steward reads, and
-                        // dropping them would misrepresent how strongly a cluster is held together.
-                        mergeEdges.Add(new MergeEdge(a, b, (float)s, flags));
-                    }
-                    else if (s >= StewardThreshold)
-                    {
-                        if (decided.Contains(packed)) { suppressed++; continue; }
-                        steward.Add((a, b, (float)s));
-                    }
+                    if (stage.Add(packed)) ScoreAndTakeStage();
                 }
+        ScoreAndTakeStage();
+
+        void ScoreAndTakeStage()
+        {
+            stage.Score(records, settings, walk.MaxDegreeOfParallelism, walk.Grain);
+            for (int k = 0; k < stage.Count; k++)
+            {
+                long packed = stage.Pairs[k];
+                int a = (int)(packed >> 32), b = (int)(uint)packed;
+                double s = stage.Scores[k];
+                var flags = stage.PairFlags[k];
+                var cats = stage.Categories[k];
+                if (cats != CaseCat.None)
+                {
+                    // Count every category the pair carries; retain the pair if ANY of its
+                    // categories still has room. A pair kept for one category carries its other
+                    // tags along, so a rare category riding on a common one stays reachable.
+                    bool keep = false;
+                    foreach (var c in CaseCategories.All)
+                        if ((cats & c) != 0)
+                        {
+                            catCounts[c]++;
+                            if (catKept[c] < catalogCap) { catKept[c]++; keep = true; }
+                        }
+                    if (keep) catalog.Add(new CatalogEntry(a, b, (float)s, flags, cats));
+                    if (relationshipPairs is not null && (cats & GoldenReasons.RelationshipCats) != 0)
+                        relationshipPairs.Add((a, b, cats));
+                }
+
+                if (cannotLink is not null && (flags & CannotLinkFlags) != 0) AddCannotLink(a, b);
+
+                if (s >= mergeThreshold)
+                {
+                    // A steward who said "different" outranks the score on THIS edge.
+                    if (forcedSeparate.Contains(packed)) { vetoed++; continue; }
+                    if (deferred is not null) { deferred.Add((a, b, s, flags)); continue; }
+                    uf.Union(a, b); edges++;
+                    // Recorded even when the Union is redundant (both already joined via a
+                    // third record): corroborating edges are evidence a steward reads, and
+                    // dropping them would misrepresent how strongly a cluster is held together.
+                    mergeEdges.Add(new MergeEdge(a, b, (float)s, flags));
+                }
+                else if (s >= StewardThreshold)
+                {
+                    if (decided.Contains(packed)) { suppressed++; continue; }
+                    steward.Add((a, b, (float)s));
+                }
+            }
+            stage.Count = 0;
+        }
 
         // Steward "same" verdicts union AFTER the score walk and BEFORE the transitive filter
         // below, so a pair the steward settled also settles every band pair it transitively

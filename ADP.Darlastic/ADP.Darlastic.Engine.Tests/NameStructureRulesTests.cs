@@ -344,7 +344,7 @@ public class NameStructureRulesTests
     // ---------------------------------------------------------------- ConflictAwareClustering
 
     /// <summary>A surname-only record and two relatives with distinct given names, all on one phone.</summary>
-    private static List<RealRecord> BridgeCorpus() =>
+    internal static List<RealRecord> BridgeCorpus() =>
     [
         Rec(0, "bridge", "quellmar", family: "quellmar"),
         Rec(1, "rel-a", "torvin quellmar", given: "torvin", family: "quellmar"),
