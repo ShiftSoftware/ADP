@@ -193,7 +193,7 @@ export const dataKeys = [
     summary:
       'Mobile-mode endpoint for a host that supplies no `getMobileToken`. The form then loads reCAPTCHA as in browser mode and posts here with a `Recaptcha-Token` header. A host that does supply `getMobileToken` keeps the token path, and browser mode ignores the key, so one structure serves the website and the app.',
     example: `{ "data": { "recaptchaKey": "<site key>", "requestUrl": "https://example.invalid/api/web/tickets", "requestAppRecaptchaUrl": "https://example.invalid/api/app-recaptcha/tickets" } }`,
-    absent: 'Mobile mode needs `getMobileToken`, as before.',
+    absent: 'A mobile form without `getMobileToken` posts to `requestUrl` with reCAPTCHA, like the website.',
     seeAlso: ['isMobileForm', 'recaptchaKey', 'requestAppUrl'],
   },
 

@@ -1,18 +1,18 @@
-import { resolveAppRecaptchaUrl } from './functions';
+import { resolveRecaptchaEndpoint } from './functions';
 
-describe('resolveAppRecaptchaUrl', () => {
-  const structure = { data: { requestAppRecaptchaUrl: 'https://example.invalid/app-recaptcha' } };
+describe('resolveRecaptchaEndpoint', () => {
+  const web = 'https://example.invalid/web';
+  const app = 'https://example.invalid/app-recaptcha';
 
-  it('uses the endpoint for a mobile form without a token', () => {
-    expect(resolveAppRecaptchaUrl(structure, true)).toBe('https://example.invalid/app-recaptcha');
+  it('uses requestAppRecaptchaUrl for a mobile form', () => {
+    expect(resolveRecaptchaEndpoint({ requestUrl: web, requestAppRecaptchaUrl: app }, true)).toBe(app);
   });
 
-  it('keeps the token path when the host supplies a token', () => {
-    expect(resolveAppRecaptchaUrl(structure, true, () => 'Bearer token')).toBeUndefined();
+  it('falls back to requestUrl for a mobile form without it', () => {
+    expect(resolveRecaptchaEndpoint({ requestUrl: web }, true)).toBe(web);
   });
 
-  it('is unused outside mobile mode and without the key', () => {
-    expect(resolveAppRecaptchaUrl(structure, false)).toBeUndefined();
-    expect(resolveAppRecaptchaUrl({ data: {} }, true)).toBeUndefined();
+  it('always uses requestUrl in browser mode', () => {
+    expect(resolveRecaptchaEndpoint({ requestUrl: web, requestAppRecaptchaUrl: app }, false)).toBe(web);
   });
 });

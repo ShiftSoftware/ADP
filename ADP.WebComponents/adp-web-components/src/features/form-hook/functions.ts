@@ -24,9 +24,26 @@ export const resolveIsMobileForm = (structure: { data?: Record<string, any> } | 
   // @ts-ignore -- Object.hasOwn is ES2022; tsconfig targets es2021
   Object.hasOwn(structure?.data ?? {}, 'isMobileForm') ? !!structure.data.isMobileForm : fallback;
 
-// A mobile form whose host supplies no token submits with reCAPTCHA to this endpoint.
-export const resolveAppRecaptchaUrl = (structure: { data?: Record<string, any> } | undefined, isMobileForm: boolean, getMobileToken?: unknown): string | undefined =>
-  isMobileForm && !getMobileToken ? structure?.data?.requestAppRecaptchaUrl : undefined;
+// A mobile form whose host supplies no token submits with reCAPTCHA, to requestAppRecaptchaUrl when the structure has one.
+export const resolveRecaptchaEndpoint = (data: Record<string, any> | undefined, isMobileForm: boolean): string | undefined =>
+  (isMobileForm && data?.requestAppRecaptchaUrl) || data?.requestUrl;
+
+const loadRecaptcha = (key: string, language: string) =>
+  new Promise<void>((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = `https://www.google.com/recaptcha/api.js?render=${key}&hl=${language}`;
+    script.async = true;
+    script.defer = true;
+    script.onload = () => grecaptcha.ready(resolve);
+    script.onerror = reject;
+
+    document.head.appendChild(script);
+  });
+
+// A mobile form without requestAppRecaptchaUrl skips the script at load, so it is loaded on its first submit.
+export const ensureRecaptcha = async (key: string | undefined, language: string) => {
+  if (key && typeof grecaptcha === 'undefined') await loadRecaptcha(key, language);
+};
 
 export type FormLanguageChange = {
   form: FormHook<any>;
@@ -138,14 +155,7 @@ export const formDidLoadHandler = async <T, B>(formContext: FormDidLoadHandler<B
   if (!isMobileForm || formContext.structure?.data?.requestAppRecaptchaUrl) {
     try {
       const key = formContext.structure?.data?.recaptchaKey;
-      if (key) {
-        const script = document.createElement('script');
-        script.src = `https://www.google.com/recaptcha/api.js?render=${key}&hl=${formContext.language}`;
-        script.async = true;
-        script.defer = true;
-
-        document.head.appendChild(script);
-      }
+      if (key) loadRecaptcha(key, formContext.language).catch(error => console.log(error));
     } catch (error) {
       console.log(error);
     }
@@ -276,9 +286,8 @@ export const onFormSubmit = async <T>({ context, formValues, middleware, afterSu
 
     let requestEndpoint = '';
     const isMobileForm = resolveIsMobileForm(context.structure, context.isMobileForm);
-    const appRecaptchaUrl = resolveAppRecaptchaUrl(context.structure, isMobileForm, context.getMobileToken);
 
-    if (isMobileForm && !appRecaptchaUrl) {
+    if (isMobileForm && context.getMobileToken) {
       const token = await context.getMobileToken();
 
       if (token.toLowerCase().startsWith('bearer')) {
@@ -289,8 +298,9 @@ export const onFormSubmit = async <T>({ context, formValues, middleware, afterSu
         requestEndpoint = context.structure?.data?.requestAppCheckUrl;
       }
     } else {
-      requestEndpoint = appRecaptchaUrl || context.structure?.data?.requestUrl;
+      requestEndpoint = resolveRecaptchaEndpoint(context.structure?.data, isMobileForm);
       if (context.structure?.data?.recaptchaKey) {
+        if (isMobileForm) await ensureRecaptcha(context.structure.data.recaptchaKey, context.localeLanguage || 'en');
         const token = await grecaptcha.execute(context.structure?.data?.recaptchaKey, { action: 'submit' });
         header['Recaptcha-Token'] = token;
       }
