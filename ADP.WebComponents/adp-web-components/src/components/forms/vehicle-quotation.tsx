@@ -19,6 +19,7 @@ import {
   formStructureRenderedHandler,
   getMarketingValues,
   resolveIsMobileForm,
+  resolveAppRecaptchaUrl,
 } from '~features/form-hook';
 import { GeneralFormLocal, LanguageKeys, MultiLingual, sharedFormLocalesSchema } from '~features/multi-lingual';
 import { adpFetch, requestInfo } from '~features/host-bridge';
@@ -124,8 +125,9 @@ export class VehicleQuotationForm implements FormHookInterface<VehicleQuotation>
 
       let requestEndpoint = '';
       const isMobileForm = resolveIsMobileForm(this.structure, this.isMobileForm);
+      const appRecaptchaUrl = resolveAppRecaptchaUrl(this.structure, isMobileForm, this.getMobileToken);
 
-      if (isMobileForm) {
+      if (isMobileForm && !appRecaptchaUrl) {
         const token = await this.getMobileToken();
 
         if (token.toLowerCase().startsWith('bearer')) {
@@ -136,7 +138,7 @@ export class VehicleQuotationForm implements FormHookInterface<VehicleQuotation>
           requestEndpoint = this.structure?.data?.requestAppCheckUrl;
         }
       } else {
-        requestEndpoint = this.structure?.data?.requestUrl;
+        requestEndpoint = appRecaptchaUrl || this.structure?.data?.requestUrl;
         const token = await grecaptcha.execute(this.structure?.data?.recaptchaKey, { action: 'submit' });
         headers['Recaptcha-Token'] = token;
       }
