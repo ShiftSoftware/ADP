@@ -188,10 +188,20 @@ export const dataKeys = [
   },
 
   {
+    key: 'requestAppRecaptchaUrl',
+    type: 'string',
+    summary:
+      'Mobile-mode endpoint for a host that supplies no `getMobileToken`. The form then loads reCAPTCHA as in browser mode and posts here with a `Recaptcha-Token` header. A host that does supply `getMobileToken` keeps the token path, and browser mode ignores the key, so one structure serves the website and the app.',
+    example: `{ "data": { "recaptchaKey": "<site key>", "requestUrl": "https://example.invalid/api/web/tickets", "requestAppRecaptchaUrl": "https://example.invalid/api/app-recaptcha/tickets" } }`,
+    absent: 'Mobile mode needs `getMobileToken`, as before.',
+    seeAlso: ['isMobileForm', 'recaptchaKey', 'requestAppUrl'],
+  },
+
+  {
     key: 'isMobileForm',
     type: 'boolean',
     summary:
-      'Switches the whole submit path: no reCAPTCHA script is injected at load, no reCAPTCHA token at submit, and the endpoint comes from `requestAppUrl` / `requestAppCheckUrl`. The check is `Object.hasOwn(data, "isMobileForm")`, not truthiness, so `"isMobileForm": false` in the structure deliberately overrides a `is-mobile-form` attribute set to true on the element.',
+      'Switches the whole submit path: no reCAPTCHA script is injected at load, no reCAPTCHA token at submit, and the endpoint comes from `requestAppUrl` / `requestAppCheckUrl` (or `requestAppRecaptchaUrl`, with reCAPTCHA, when the host supplies no `getMobileToken`). The check is `Object.hasOwn(data, "isMobileForm")`, not truthiness, so `"isMobileForm": false` in the structure deliberately overrides a `is-mobile-form` attribute set to true on the element.',
     example: `{ "data": { "isMobileForm": false, "requestUrl": "https://example.invalid/api/tickets" } }`,
     absent: 'Falls back to the component prop `isMobileForm`, which defaults to `false`.',
     seeAlso: ['recaptchaKey', 'requestAppUrl', 'requestAppCheckUrl'],

@@ -24,6 +24,10 @@ export const resolveIsMobileForm = (structure: { data?: Record<string, any> } | 
   // @ts-ignore -- Object.hasOwn is ES2022; tsconfig targets es2021
   Object.hasOwn(structure?.data ?? {}, 'isMobileForm') ? !!structure.data.isMobileForm : fallback;
 
+// A mobile form whose host supplies no token submits with reCAPTCHA to this endpoint.
+export const resolveAppRecaptchaUrl = (structure: { data?: Record<string, any> } | undefined, isMobileForm: boolean, getMobileToken?: unknown): string | undefined =>
+  isMobileForm && !getMobileToken ? structure?.data?.requestAppRecaptchaUrl : undefined;
+
 export type FormLanguageChange = {
   form: FormHook<any>;
   locale: Record<string, any>;
@@ -131,7 +135,7 @@ export const formDidLoadHandler = async <T, B>(formContext: FormDidLoadHandler<B
 
   const isMobileForm = resolveIsMobileForm(formContext.structure, formContext.isMobileForm);
 
-  if (!isMobileForm) {
+  if (!isMobileForm || formContext.structure?.data?.requestAppRecaptchaUrl) {
     try {
       const key = formContext.structure?.data?.recaptchaKey;
       if (key) {
@@ -272,8 +276,9 @@ export const onFormSubmit = async <T>({ context, formValues, middleware, afterSu
 
     let requestEndpoint = '';
     const isMobileForm = resolveIsMobileForm(context.structure, context.isMobileForm);
+    const appRecaptchaUrl = resolveAppRecaptchaUrl(context.structure, isMobileForm, context.getMobileToken);
 
-    if (isMobileForm) {
+    if (isMobileForm && !appRecaptchaUrl) {
       const token = await context.getMobileToken();
 
       if (token.toLowerCase().startsWith('bearer')) {
@@ -284,7 +289,7 @@ export const onFormSubmit = async <T>({ context, formValues, middleware, afterSu
         requestEndpoint = context.structure?.data?.requestAppCheckUrl;
       }
     } else {
-      requestEndpoint = context.structure?.data?.requestUrl;
+      requestEndpoint = appRecaptchaUrl || context.structure?.data?.requestUrl;
       if (context.structure?.data?.recaptchaKey) {
         const token = await grecaptcha.execute(context.structure?.data?.recaptchaKey, { action: 'submit' });
         header['Recaptcha-Token'] = token;
