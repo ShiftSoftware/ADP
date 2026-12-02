@@ -659,6 +659,7 @@ static class ReportParity
     {
         null or DBNull => 0,
         BigInteger big => (long)big,                          // DuckDB's HUGEINT, what sum() over integers returns
+        Int128 wide => (long)wide,                            // the same HUGEINT as DuckDB.NET 2.x hands it back
         _ => Convert.ToInt64(value, CultureInfo.InvariantCulture),
     };
 

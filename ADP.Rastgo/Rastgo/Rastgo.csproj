@@ -17,7 +17,7 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-		<PackageReference Include="DuckDB.NET.Data.Full" Version="1.5.6.1" />
+		<PackageReference Include="DuckDB.NET.Data.Full" Version="$(DuckDBNetVersion)" />
 		<PackageReference Include="Microsoft.Azure.Cosmos" Version="3.64.0" />
 		<PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.2" />
 		<!-- Pinned above the vulnerable version SqlClient pulls in transitively (GHSA-846f-f764-76mx, GHSA-2fmv-rv2c-59x7). -->

@@ -482,6 +482,7 @@ public sealed class SnapshotRecon
             {
                 null or DBNull => 0L,
                 System.Numerics.BigInteger big => (long)big,   // DuckDB sum() yields HUGEINT
+                Int128 wide => (long)wide,                     // ...which DuckDB.NET 2.x hands back as Int128
                 var value => Convert.ToInt64(value),
             };
 
