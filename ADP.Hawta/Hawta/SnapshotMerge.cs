@@ -393,6 +393,16 @@ public static class SnapshotMerge
         if (deferred is null)
             return;
 
+        // A copy with no rows is not loaded. Its INSERT would insert nothing, and DuckDB
+        // (duckdb/duckdb#28839, seen on 1.5.6 and 2.0.0) can then hide every row of this merge's
+        // INSERT into the same table, in the same transaction, from all reads until the next
+        // checkpoint, once that INSERT fills a row group (122,880 rows).
+        if (deferred.RowCount == 0)
+        {
+            store.MarkTableResident(table.Name);
+            return;
+        }
+
         var rows = SnapshotRebuild.LoadTableInto(
             store, table, deferred.ReadParquetSql(), $"Deferred copy of table '{table.Name}'");
         if (rows != deferred.RowCount)

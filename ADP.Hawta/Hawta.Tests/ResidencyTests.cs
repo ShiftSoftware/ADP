@@ -716,6 +716,32 @@ public sealed class ResidencyTests : IDisposable
         Assert.Equal(3, ResidencyFixture.Rows(fresh, "Widget"));
     }
 
+    [Fact]
+    public void FirstFile_OnAnEmptyDeferredTable_StaysVisible_WhenItFillsARowGroup()
+    {
+        // Widget is published while it has no rows, so the next cold start defers it with a row count of 0.
+        var registry = fx.Registry(fx.FileSource(fx.FileOptions()), fx.GadgetSource());
+        fx.MergeGadgets(fx.Store, ("G1", "one"));
+        Assert.Equal(SnapshotPublishStatus.Published, fx.Publish(fx.Store, registry).Status);
+        using var fresh = fx.ColdStart(registry, out var rebuild);
+        Assert.Equal(0, rebuild.TablesDeferred.Single(t => t.Table == "Widget").Rows);
+
+        // Its first file fills one DuckDB row group exactly. DuckDB (duckdb/duckdb#28839) hides such an insert
+        // from every read until a checkpoint when an INSERT of no rows into the same table comes first in the
+        // same transaction, which is what hydrating the empty copy used to do.
+        const int rows = 122_880;
+        fx.WriteFeed("Code,Quantity\n" + string.Concat(Enumerable.Range(0, rows).Select(i => $"K{i:D6},{i % 7}\n")));
+        var merge = fx.Ingest(fresh);
+
+        Assert.True(merge.Succeeded);
+        Assert.Equal(rows, merge.RowsInserted);
+        Assert.Equal(SnapshotResidency.Resident, fresh.ReadResidency("Widget"));
+
+        // An aggregate that scans: a bare count(*) can be answered from statistics.
+        Assert.Equal(rows, Convert.ToInt64(fresh.ExecuteScalar(
+            "SELECT count(DISTINCT \"_PrimaryKey\") FROM data.\"Widget\"")));
+    }
+
     // ---- The content-identity guard ---------------------------------------------------------
 
     [Fact]
