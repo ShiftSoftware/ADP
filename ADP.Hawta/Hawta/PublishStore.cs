@@ -66,6 +66,15 @@ public abstract class PublishStore
 
     public abstract string ReadAllText(string location);
 
+    /// <summary>
+    /// Copies one published file's bytes to a local path, replacing what is there. For a reader that
+    /// binds a published set through the file system (<see cref="LocalPublishedSet"/>). It is the
+    /// only bulk operation a store carries: parquet is still written, and queried in place, through
+    /// DuckDB.
+    /// </summary>
+    public virtual void DownloadTo(string location, string localPath) =>
+        throw new NotSupportedException($"{GetType().Name} does not hand out a published file's bytes.");
+
     /// <summary>Writes, replacing any existing content. Never the commit — see <see cref="TryCommitNew"/>.</summary>
     public abstract void WriteAllText(string location, string content);
 
@@ -190,6 +199,8 @@ public sealed class LocalPublishStore : PublishStore
 
     public override string ReadAllText(string location) => File.ReadAllText(location);
 
+    public override void DownloadTo(string location, string localPath) => File.Copy(location, localPath, overwrite: true);
+
     public override void WriteAllText(string location, string content)
     {
         var parent = Path.GetDirectoryName(location);
@@ -264,7 +275,8 @@ public sealed class LocalPublishStore : PublishStore
 /// An Azure blob container, optionally under a prefix.
 ///
 /// <para>Parquet still moves through DuckDB (<c>COPY … TO 'az://…'</c> / <c>read_parquet</c>) — this
-/// type deliberately does <b>not</b> carry bulk data. It exists for the operations DuckDB either
+/// type deliberately does <b>not</b> carry bulk data, apart from <see cref="DownloadTo"/>, which hands a
+/// published file to a reader that needs it on local disk. It exists for the operations DuckDB either
 /// cannot do or does without the metadata the tier needs: listing with <c>LastModified</c> (which
 /// <c>glob</c> does not return, and which retention's age floor is measured from), the conditional
 /// commit, and delete.</para>
@@ -369,6 +381,9 @@ public sealed class BlobPublishStore : PublishStore
 
     public override string ReadAllText(string location) =>
         container.GetBlobClient(NameOf(location)).DownloadContent().Value.Content.ToString();
+
+    public override void DownloadTo(string location, string localPath) =>
+        container.GetBlobClient(NameOf(location)).DownloadTo(localPath);
 
     public override void WriteAllText(string location, string content) =>
         container.GetBlobClient(NameOf(location))
