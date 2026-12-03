@@ -18,6 +18,7 @@ import {
   handleFormSubmit,
   formStructureRenderedHandler,
   getMarketingValues,
+  resolveSubmitUrl,
 } from '~features/form-hook';
 import { GeneralFormLocal, LanguageKeys, MultiLingual, sharedFormLocalesSchema } from '~features/multi-lingual';
 import { adpFetch, requestInfo } from '~features/host-bridge';
@@ -121,7 +122,7 @@ export class VehicleQuotationForm implements FormHookInterface<VehicleQuotation>
         'Content-Type': 'application/json',
       };
 
-      let requestEndpoint = this.structure?.data?.requestUrl;
+      let requestEndpoint = resolveSubmitUrl(this.structure, this.isMobileForm);
       const token = await grecaptcha.execute(this.structure?.data?.recaptchaKey, { action: 'submit' });
       headers['Recaptcha-Token'] = token;
 

@@ -1009,6 +1009,38 @@ const coverageCases: Case[] = [
     fill: [['name', 'Test Person']],
   },
   {
+    id: 'coverage mobile submit',
+    component: 'general-form',
+    structure: {
+      data: { isMobileForm: true, recaptchaKey: 'test-site-key', requestUrl: `${SUBMIT}/general`, requestAppUrl: `${SUBMIT}/app/general` },
+      tag: 'div',
+      children: [{ name: 'name' }, { name: 'submit' }],
+    },
+    fill: [['name', 'Test Person']],
+  },
+  {
+    id: 'coverage mobile prop without an app url',
+    component: 'general-form',
+    structure: {
+      data: { recaptchaKey: 'test-site-key', requestUrl: `${SUBMIT}/general` },
+      tag: 'div',
+      children: [{ name: 'name' }, { name: 'submit' }],
+    },
+    hostProps: { isMobileForm: true },
+    fill: [['name', 'Test Person']],
+  },
+  {
+    id: 'coverage structure web mode beats the mobile prop',
+    component: 'general-form',
+    structure: {
+      data: { isMobileForm: false, recaptchaKey: 'test-site-key', requestUrl: `${SUBMIT}/general`, requestAppUrl: `${SUBMIT}/app/general` },
+      tag: 'div',
+      children: [{ name: 'name' }, { name: 'submit' }],
+    },
+    hostProps: { isMobileForm: true },
+    fill: [['name', 'Test Person']],
+  },
+  {
     id: 'coverage structure from a url',
     component: 'general-form',
     hostProps: { structureUrl: `${API}/structures/callback.json` },
@@ -1040,6 +1072,14 @@ const coverageCases: Case[] = [
     renderOnly: true,
   },
 ];
+
+const namedQuotation = coverageCases.find(c => c.id === 'coverage vehicle quotation named payload')!;
+coverageCases.push({
+  ...namedQuotation,
+  id: 'coverage vehicle quotation mobile submit',
+  structure: { ...namedQuotation.structure, data: { ...(namedQuotation.structure!.data as Structure), requestAppUrl: `${SUBMIT}/app/vehicle-quotation` } },
+  hostProps: { isMobileForm: true },
+});
 
 const cases = [...exampleCases, ...prototypeCases, ...productionShapeCases, ...coverageCases];
 
