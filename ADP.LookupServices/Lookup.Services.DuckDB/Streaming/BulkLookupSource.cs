@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using ShiftSoftware.ADP.Hawta;
 using ShiftSoftware.ADP.Lookup.Services.Aggregate;
 using ShiftSoftware.ShiftEntity.Core;
+using DuckDBConnection = global::DuckDB.NET.Data.DuckDBConnection;
 
 namespace ShiftSoftware.ADP.Lookup.Services.DuckDB.Streaming;
 
@@ -20,17 +22,29 @@ namespace ShiftSoftware.ADP.Lookup.Services.DuckDB.Streaming;
 /// relation each one scans differs. A family whose table the source does not carry fails when the
 /// stream opens — or, for a published set, when the binding is made — declared, never discovered
 /// as an empty list.
+///
+/// <para>A Hawta source also knows what changed: every row carries a change sequence, so
+/// <see cref="ChangedSince"/> limits the stream to the vehicles with a row above a given sequence.
+/// A read snapshot keeps no sequence and is always read whole.</para>
 /// </summary>
 public sealed class BulkLookupSource
 {
+    // Every row of a canonical table, tombstones included. Null where the source keeps no change sequence.
+    private readonly Func<string, string> allRows;
+    private readonly string changedVinsSql;
+
     private BulkLookupSource(string description, string connectionString, IReadOnlyList<AggregateFamily> families,
-        PreloadedReferenceStorage.Options reference, IHashIdService hashIds)
+        PreloadedReferenceStorage.Options reference, IHashIdService hashIds,
+        Func<string, string> allRows = null, long? changeSequenceHighWatermark = null, string changedVinsSql = null)
     {
         Description = description;
         ConnectionString = connectionString;
         Families = families;
         Reference = reference;
         HashIds = hashIds;
+        this.allRows = allRows;
+        ChangeSequenceHighWatermark = changeSequenceHighWatermark;
+        this.changedVinsSql = changedVinsSql;
     }
 
     /// <summary>What this source is, for a log line: the file or manifest, and what the manifest said about itself.</summary>
@@ -59,6 +73,67 @@ public sealed class BulkLookupSource
         new VinOrderedAggregateStream(ConnectionString, Families, true, HashIds, servesVehicleWithoutEntry);
 
     public PreloadedReferenceStorage LoadReference() => PreloadedReferenceStorage.Load(ConnectionString, Reference);
+
+    /// <summary>
+    /// The highest change sequence in the source, where the source states one: a published set does,
+    /// in its manifest. A reader that asked for the vehicles changed since N keeps this as its next N.
+    /// </summary>
+    public long? ChangeSequenceHighWatermark { get; }
+
+    /// <summary>
+    /// The same source, limited to the vehicles that changed after <paramref name="sequence"/>: those
+    /// with a row above it in one of the <paramref name="watched"/> families (every declared family by
+    /// default). A deleted row counts — its tombstone carries the sequence of the deletion. The stream
+    /// still yields each such vehicle whole, with its live rows of every declared family, so a reader
+    /// sees the vehicle as it is now, not the rows that moved.
+    /// <para>The sequence moves whenever a stored row changes, whatever changed it. A reader that
+    /// reacts to particular fields compares those fields itself.</para>
+    /// </summary>
+    public BulkLookupSource ChangedSince(long sequence, IReadOnlyList<AggregateFamily> watched = null)
+    {
+        if (sequence < 0)
+            throw new ArgumentOutOfRangeException(nameof(sequence), "A change sequence is zero or more.");
+        if (allRows is null)
+            throw new InvalidOperationException($"The {Description} keeps no change sequence, so it cannot say what changed. Read it whole.");
+        if (changedVinsSql is not null)
+            throw new InvalidOperationException($"The {Description} is already limited to what changed.");
+        watched ??= Families;
+        if (watched.Count == 0)
+            throw new ArgumentException("Watch at least one family.", nameof(watched));
+
+        var after = sequence.ToString(CultureInfo.InvariantCulture);
+        var changed = string.Join(" UNION ", watched
+            .Select(family => family.Table)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(table => $"SELECT upper(trim(\"VIN\")) AS vin FROM {allRows(table)} WHERE \"{BookkeepingColumns.ChangeSequence}\" > {after}"));
+        var changedVehicle = $"upper(trim(\"VIN\")) IN ({changed})";
+
+        return new BulkLookupSource(
+            $"{Description}, vehicles changed after change sequence {after}",
+            ConnectionString,
+            Families.Select(family => family.Bound(family.From, changedVehicle)).ToList(),
+            Reference, HashIds, allRows, ChangeSequenceHighWatermark, changed);
+    }
+
+    /// <summary>
+    /// The VINs <see cref="ChangedSince"/> selected, in VIN order. A vehicle whose every row is now
+    /// deleted is in this list and not in the stream, which is how a reader learns that it is gone.
+    /// </summary>
+    public IReadOnlyList<string> ReadChangedVins()
+    {
+        if (changedVinsSql is null)
+            throw new InvalidOperationException("Only a source limited by ChangedSince lists the vehicles that changed.");
+
+        using var connection = new DuckDBConnection(ConnectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT DISTINCT vin FROM ({changedVinsSql}) AS changed WHERE vin IS NOT NULL AND vin <> '' ORDER BY vin";
+        using var reader = command.ExecuteReader();
+        var vins = new List<string>();
+        while (reader.Read())
+            vins.Add(reader.GetString(0));
+        return vins;
+    }
 
     /// <summary>A read snapshot file (a sync agent publishes one; the bench measures over one), opened read-only.</summary>
     public static BulkLookupSource ReadSnapshot(string databasePath, IReadOnlyList<AggregateFamily> families,
@@ -95,7 +170,7 @@ public sealed class BulkLookupSource
         return new BulkLookupSource(
             $"Hawta store {databasePath}",
             $"Data Source={databasePath}" + (readOnly ? ";ACCESS_MODE=READ_ONLY" : ""),
-            bound, reference, hashIds: null);
+            bound, reference, hashIds: null, allRows: convention.Relation);
     }
 
     /// <summary>
@@ -140,7 +215,23 @@ public sealed class BulkLookupSource
         return new BulkLookupSource(
             $"Hawta publish {manifestPath} (published {published.PublishedAt:O}, change-sequence watermark {published.ChangeSequenceHighWatermark})",
             "Data Source=:memory:",
-            bound, reference, hashIds: null);
+            bound, reference, hashIds: null,
+            allRows: canonical => Parquet(canonical, false), changeSequenceHighWatermark: published.ChangeSequenceHighWatermark);
+    }
+
+    /// <summary>
+    /// The published tables <see cref="HawtaPublish"/> reads for <paramref name="families"/>: their serving
+    /// tables and the four reference tables. A set in a store that is not a local directory is copied to
+    /// local disk first (<see cref="LocalPublishedSet"/>), and these are the tables to name there.
+    /// </summary>
+    public static IReadOnlyList<string> HawtaPublishTables(IReadOnlyList<AggregateFamily> families, HawtaServingConvention convention = null)
+    {
+        convention ??= HawtaServingConvention.Default;
+        return families.Select(family => family.Table)
+            .Concat([convention.ServiceItems, convention.VehicleModels, convention.ExteriorColors, convention.InteriorColors])
+            .Select(convention.TableName)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     /// <summary>The newest published set of <paramref name="snapshotName"/> under a local publish directory.</summary>

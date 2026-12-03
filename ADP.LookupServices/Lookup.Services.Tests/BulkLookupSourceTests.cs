@@ -148,6 +148,103 @@ public sealed class BulkLookupSourceTests : IDisposable
         Assert.Contains("ServingVehicleEntry", exception.Message);   // the manifest's own list, so the reader sees what IS there
     }
 
+    [Fact]
+    public void ChangedSince_ADeletedRowSelectsItsVehicle_WhichStreamsWholeWithItsLiveRows()
+    {
+        // Above 31 there is one row: the tombstone of VIN2's claim (32).
+        var source = BulkLookupSource.HawtaStore(storePath, Families).ChangedSince(31);
+
+        Assert.Equal(["VIN00000000000002"], source.ReadChangedVins());
+        using var stream = source.OpenStream();
+        var vehicle = Assert.Single(stream.ToList());
+        Assert.Equal("e2", Assert.Single(vehicle.VehicleEntries).id);    // an unchanged row of the changed vehicle
+        Assert.Empty(vehicle.WarrantyClaims);
+    }
+
+    [Fact]
+    public void ChangedSince_WatchesOnlyTheNamedFamilies_AndListsAVehicleTheStreamDoesNotServe()
+    {
+        // Labor lines above 22: VIN3's (23) and the one stored as ' vin00000000000001 ' (24). The claims above 22 are not watched.
+        var source = BulkLookupSource.HawtaStore(storePath, Families).ChangedSince(22, [AggregateFamilies.OrderLaborLine]);
+
+        Assert.Equal(["VIN00000000000001", "VIN00000000000003"], source.ReadChangedVins());
+        using var stream = source.OpenStream();
+        var vehicle = Assert.Single(stream.ToList());                    // VIN3 has no live entry: listed, not streamed
+        Assert.Equal("VIN00000000000001", vehicle.VIN);
+        Assert.Equal(["OP1", "OP1B"], vehicle.LaborLines.Select(l => l.LaborCode));
+        Assert.Equal("w1", Assert.Single(vehicle.WarrantyClaims).id);
+        Assert.Equal(1, stream.Statistics.SkippedWithoutEntry);
+    }
+
+    [Fact]
+    public void ChangedSince_OverAPublishedSet_ReadsTheSameVehicles_AndTheManifestGivesTheNextSequence()
+    {
+        var published = BulkLookupSource.HawtaPublish(Publish("company-data-read"), Families);
+        Assert.Equal(70, published.ChangeSequenceHighWatermark);
+
+        var changed = published.ChangedSince(31);
+        Assert.Equal(70, changed.ChangeSequenceHighWatermark);
+        Assert.Equal(["VIN00000000000002"], changed.ReadChangedVins());
+        using (var stream = changed.OpenStream())
+            Assert.Equal(["VIN00000000000002"], stream.Select(a => a.VIN));
+
+        var nothing = published.ChangedSince(70);
+        Assert.Empty(nothing.ReadChangedVins());
+        using (var stream = nothing.OpenStream())
+            Assert.Empty(stream);
+    }
+
+    [Fact]
+    public void APublishedSetInAStoreThatIsNotLocal_IsCopiedByItsTableList_AndBindsFromTheCopy()
+    {
+        var manifest = Publish("company-data-read");
+        var store = new NotLocalStore(Path.GetDirectoryName(manifest)!);
+        var copy = Path.Combine(root, "copy");
+
+        var set = LocalPublishedSet.OpenNewest(store, "company-data-read", BulkLookupSource.HawtaPublishTables(Families), copy)!;
+
+        Assert.True(set.IsCopy);
+        Assert.Equal(7, set.FilesDownloaded);                             // three families and the four reference tables
+
+        var changed = BulkLookupSource.HawtaPublish(set.ManifestPath, Families).ChangedSince(31);
+        using var stream = changed.OpenStream();
+        Assert.Equal(["VIN00000000000002"], stream.Select(a => a.VIN));
+    }
+
+    /// <summary>A publish directory behind a store that is not a local one, as a blob container is.</summary>
+    private sealed class NotLocalStore(string directory) : PublishStore
+    {
+        private readonly LocalPublishStore inner = new(directory);
+
+        public override string Root => inner.Root;
+        public override void EnsureReady() => inner.EnsureReady();
+        public override IReadOnlyList<PublishEntry> List(string relativePrefix = null) => inner.List(relativePrefix);
+        public override bool Exists(string location) => inner.Exists(location);
+        public override string ReadAllText(string location) => inner.ReadAllText(location);
+        public override void DownloadTo(string location, string localPath) => inner.DownloadTo(location, localPath);
+        public override void WriteAllText(string location, string content) => inner.WriteAllText(location, content);
+        public override PendingCommit PrepareCommit(string location, string content) => inner.PrepareCommit(location, content);
+        public override bool Commit(PendingCommit pending) => inner.Commit(pending);
+        public override bool Delete(string location) => inner.Delete(location);
+        public override DateTime? LastWriteUtc(string location) => inner.LastWriteUtc(location);
+        public override bool BulkWriteNeedsStaging => inner.BulkWriteNeedsStaging;
+        public override void PromoteStaged(string stagingLocation, string finalLocation) => inner.PromoteStaged(stagingLocation, finalLocation);
+        public override void EnsureFolderFor(string location) => inner.EnsureFolderFor(location);
+    }
+
+    [Fact]
+    public void ChangedSince_IsRefusedWhereTheSourceKeepsNoSequence_OrIsAlreadyLimited()
+    {
+        var snapshot = BulkLookupSource.ReadSnapshot(storePath, Families);
+        Assert.Contains("no change sequence", Assert.Throws<InvalidOperationException>(() => snapshot.ChangedSince(0)).Message);
+
+        var store = BulkLookupSource.HawtaStore(storePath, Families);
+        Assert.Null(store.ChangeSequenceHighWatermark);                  // only a published set states one
+        Assert.Throws<InvalidOperationException>(() => store.ReadChangedVins());
+        Assert.Throws<InvalidOperationException>(() => store.ChangedSince(1).ChangedSince(2));
+        Assert.Throws<ArgumentOutOfRangeException>(() => store.ChangedSince(-1));
+    }
+
     /// <summary>
     /// A published set the way the publisher lays one out: one folder per table, one parquet per
     /// export (bookkeeping columns included), and a manifest at the root naming them.
