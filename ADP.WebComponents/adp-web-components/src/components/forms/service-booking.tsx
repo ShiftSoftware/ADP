@@ -98,7 +98,6 @@ export class ServiceBookingForm implements FormHookInterface<any>, MultiLingual 
   @Prop() today?: string;
   @Prop() disableScrollToTop?: boolean;
   @Prop() isMobileForm: boolean = false;
-  @Prop() getMobileToken?: () => string;
 
   @State() form: FormHook<any>;
 

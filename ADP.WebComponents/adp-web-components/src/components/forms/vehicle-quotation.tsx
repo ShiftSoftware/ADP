@@ -18,7 +18,6 @@ import {
   handleFormSubmit,
   formStructureRenderedHandler,
   getMarketingValues,
-  resolveIsMobileForm,
 } from '~features/form-hook';
 import { GeneralFormLocal, LanguageKeys, MultiLingual, sharedFormLocalesSchema } from '~features/multi-lingual';
 import { adpFetch, requestInfo } from '~features/host-bridge';
@@ -122,24 +121,9 @@ export class VehicleQuotationForm implements FormHookInterface<VehicleQuotation>
         'Content-Type': 'application/json',
       };
 
-      let requestEndpoint = '';
-      const isMobileForm = resolveIsMobileForm(this.structure, this.isMobileForm);
-
-      if (isMobileForm) {
-        const token = await this.getMobileToken();
-
-        if (token.toLowerCase().startsWith('bearer')) {
-          headers['Authorization'] = token;
-          requestEndpoint = this.structure?.data?.requestAppUrl;
-        } else {
-          headers['verification-token'] = token;
-          requestEndpoint = this.structure?.data?.requestAppCheckUrl;
-        }
-      } else {
-        requestEndpoint = this.structure?.data?.requestUrl;
-        const token = await grecaptcha.execute(this.structure?.data?.recaptchaKey, { action: 'submit' });
-        headers['Recaptcha-Token'] = token;
-      }
+      let requestEndpoint = this.structure?.data?.requestUrl;
+      const token = await grecaptcha.execute(this.structure?.data?.recaptchaKey, { action: 'submit' });
+      headers['Recaptcha-Token'] = token;
 
       if (this.isDev) requestEndpoint = requestEndpoint.replaceAll('production=true', 'production=false');
 
@@ -219,7 +203,6 @@ export class VehicleQuotationForm implements FormHookInterface<VehicleQuotation>
   @Prop() today?: string;
   @Prop() disableScrollToTop?: boolean;
   @Prop() isMobileForm: boolean = false;
-  @Prop() getMobileToken?: () => string;
 
   @State() form!: FormHook<VehicleQuotation>;
 
