@@ -31,6 +31,21 @@ public interface IPartLookupProvider
             DistributorPurchasePrice = part.DistributorPurchasePrice,
         };
     }
+
+    /// <summary>
+    /// The prices of several parts for one claim, by part number. A part the lookup does not know is left out.
+    /// The default asks for them one at a time and fails as the single lookup fails; a host that prices many
+    /// parts at once (a drafted claim, say) overrides it with one read.
+    /// </summary>
+    async Task<IReadOnlyDictionary<string, WarrantyClaimPartPriceDTO>> LookupForClaimAsync(IReadOnlyCollection<string> partNumbers, WarrantyClaimPartLookupContext context)
+    {
+        var prices = new Dictionary<string, WarrantyClaimPartPriceDTO>();
+
+        foreach (var partNumber in partNumbers.Distinct())
+            prices[partNumber] = await this.LookupForClaimAsync(partNumber, context);
+
+        return prices;
+    }
 }
 
 public class WarrantyClaimPartLookupContext

@@ -14,6 +14,7 @@ using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs.WarrantyClaim;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.Enums;
 using ShiftSoftware.ShiftEntity.Core;
+using ShiftSoftware.ShiftEntity.Core.Flags;
 using ShiftSoftware.ShiftEntity.EFCore;
 using ShiftSoftware.ShiftEntity.Model;
 using ShiftSoftware.ShiftEntity.Model.Enums;
@@ -152,13 +153,35 @@ public class WarrantyClaimRepository :
             dto.ManufacturerErrorMessage = null;
         }
 
+        // Stored as 0 because the columns take no null: shown as not entered, so the dealer has to enter them.
+        if (entity.NeedsCompletion)
+        {
+            foreach (var line in dto.WarrantyClaimLaborLines)
+                if (line.Hour == 0) line.Hour = null;
+
+            foreach (var line in dto.WarrantyClaimPartLines)
+                if (line.Price == 0) line.Price = null;
+        }
+
         dto.StatusHistory = await WarrantyClaimHistory.Instance.ReadAsync(this.db, entity.ID, isDistributor);
 
         return dto;
     }
 
-    public override async ValueTask<WarrantyClaim> UpsertAsync(WarrantyClaim entity, WarrantyClaimDTO dto, ActionTypes actionType, long? userId, Guid? idempotencyKey, bool disableDefaultDataLevelAccess, bool disableGlobalFilters)
+    public override ValueTask<WarrantyClaim> UpsertAsync(WarrantyClaim entity, WarrantyClaimDTO dto, ActionTypes actionType, long? userId, Guid? idempotencyKey, bool disableDefaultDataLevelAccess, bool disableGlobalFilters) =>
+        this.SaveAsync(entity, dto, actionType, userId, idempotencyKey, disableDefaultDataLevelAccess, disableGlobalFilters, draftCurrency: null);
+
+    /// <param name="draftCurrency">
+    /// Set when the claim is made for a dealer by <see cref="CreateDraftAsync"/>, not saved from the form: the
+    /// currency its parts were priced in.
+    /// </param>
+    private async ValueTask<WarrantyClaim> SaveAsync(WarrantyClaim entity, WarrantyClaimDTO dto, ActionTypes actionType, long? userId, Guid? idempotencyKey, bool disableDefaultDataLevelAccess, bool disableGlobalFilters, WarrantyClaimCurrencyDTO? draftCurrency)
     {
+        var draft = draftCurrency is not null;
+
+        // A draft is the dealer's claim, whoever runs the code that makes it.
+        var isDistributor = this.isDistributor && !draft;
+
         if (actionType == ActionTypes.Update)
         {
             this.db.Set<WarrantyClaimLaborLine>().RemoveRange(entity.WarrantyClaimLaborLines.ToList());
@@ -168,12 +191,28 @@ public class WarrantyClaimRepository :
         }
 
         // First, because the line transformation and the totals the DTO computes need the currency and rate.
-        // A new claim has no branch yet; the base upsert stamps it from the same claim.
-        var companyBranchID = actionType == ActionTypes.Insert ? this.identityClaimProvider.GetCompanyBranchID() : entity.CompanyBranchID;
+        // A new claim has no branch yet (the base upsert stamps it from the same claim), unless it was drafted for one.
+        var companyBranchID = actionType == ActionTypes.Insert
+            ? entity.CompanyBranchID ?? this.identityClaimProvider.GetCompanyBranchID()
+            : entity.CompanyBranchID;
 
-        await this.warrantyClaimService.ApplyCurrencyAsync(actionType, entity, dto, companyBranchID, canSetRate: isDistributor, this.GetCurrentCurrencyRateAsync, this.GetCurrentLaborRateAsync);
+        if (draftCurrency is not null)
+            WarrantyClaimService.ApplyCurrency(dto, draftCurrency);
+        else
+            await this.warrantyClaimService.ApplyCurrencyAsync(actionType, entity, dto, companyBranchID, canSetRate: isDistributor, this.GetCurrentCurrencyRateAsync, this.GetCurrentLaborRateAsync);
 
-        this.warrantyClaimService.WarrantyLinesValidationAndTransformation(actionType, entity, dto, isDistributor);
+        // The dealer completing a drafted claim: its unknown hours and prices were stored as 0.
+        var completing = !draft && !isDistributor && actionType == ActionTypes.Update && entity.NeedsCompletion;
+
+        if (completing && WarrantyClaimService.MissesLaborHours(dto))
+            throw new ShiftEntityException(new Message("Error in Labor Lines", WarrantyClaimService.MissingLaborHoursMessage),
+                additionalData: new Dictionary<string, object> { ["ErrorCode"] = "MissingLaborHours" });
+
+        if (completing && WarrantyClaimService.MissesPartPrices(dto))
+            throw new ShiftEntityException(new Message("Error in Part Lines", WarrantyClaimService.MissingPartPricesMessage),
+                additionalData: new Dictionary<string, object> { ["ErrorCode"] = "MissingPartPrices" });
+
+        this.warrantyClaimService.WarrantyLinesValidationAndTransformation(actionType, entity, dto, isDistributor, draft);
 
         //Make sure all validations and transformations are done in the service and not here
         //The service is being tested.
@@ -182,7 +221,11 @@ public class WarrantyClaimRepository :
 
         var oldDeliveryDate = actionType == ActionTypes.Insert ? null : entity.DeliveryDate;
         var newDeliveryDate = dto.DeliveryDate;
-        var deliveryDateChanged = oldDeliveryDate != newDeliveryDate;
+
+        // A draft takes the date its VIN's claims already have, unchecked, and writes to no other claim. The
+        // dealer's completing save is that date's first save: it is checked and applied as a new claim's is,
+        // also when the dealer left the date as drafted.
+        var deliveryDateChanged = !draft && (completing || oldDeliveryDate != newDeliveryDate);
 
         if (deliveryDateChanged && newDeliveryDate.HasValue)
         {
@@ -222,6 +265,11 @@ public class WarrantyClaimRepository :
 
         upserted.HasAttachment = dto?.Attachments?.Count > 0;
 
+        if (draft)
+            upserted.NeedsCompletion = true;
+        else if (completing)
+            upserted.NeedsCompletion = false;
+
         this.warrantyClaimService.UpdateCurrencyAmounts(upserted);
         this.warrantyClaimService.KeepExportRounding(upserted);
 
@@ -242,9 +290,76 @@ public class WarrantyClaimRepository :
                 newDeliveryDate.Value
             );
 
-        this.GenerateCSVEntries(entity);
+        // A draft has no distributor hours yet: the dealer's first save derives them and generates the lines.
+        if (!draft)
+            this.GenerateCSVEntries(entity);
 
         return upserted;
+    }
+
+    /// <summary>
+    /// Saves a claim another system asked for, as the dealer's <see cref="ClaimStatus.Draft"/> under the given
+    /// company and branch, numbered like any new claim. It is checked as a draft
+    /// (<see cref="WarrantyClaimService.WarrantyLinesValidationAndTransformation"/>) and marked
+    /// <see cref="WarrantyClaim.NeedsCompletion"/>; the dealer's save from the form checks it in full.
+    /// <para>
+    /// One claim per <paramref name="idempotencyKey"/>, for good. The key's unique index is what holds that, so
+    /// this does not look first: a caller that expects repeats asks <see cref="FindDraftedAsync"/> before it
+    /// does any work, as <see cref="WarrantyClaimDraftIntake"/> does. A key that has already made a claim,
+    /// deleted or not, returns that claim with <c>Created</c> false.
+    /// </para>
+    /// Runs without a signed-in user, so data-level access and the global filters are bypassed for this insert.
+    /// </summary>
+    /// <param name="currency">From <see cref="GetDraftCurrencyAsync"/>: the currency the DTO's parts were priced in.</param>
+    public async Task<(long ID, string ClaimNumber, bool Created)> CreateDraftAsync(WarrantyClaimDTO dto, long companyID, long companyBranchID, WarrantyClaimCurrencyDTO currency, Guid idempotencyKey, string? historyNote = null)
+    {
+        if (idempotencyKey == Guid.Empty)
+            throw new ArgumentException("A drafted claim needs an idempotency key.", nameof(idempotencyKey));
+
+        if (companyID <= 0 || companyBranchID <= 0)
+            throw new ArgumentException("A drafted claim needs its dealer company and branch.");
+
+        // The base upsert stamps company and branch only where they are unset, so these stand.
+        var entity = new WarrantyClaim { CompanyID = companyID, CompanyBranchID = companyBranchID };
+
+        entity = await this.SaveAsync(entity, dto, ActionTypes.Insert, userId: null, idempotencyKey,
+            disableDefaultDataLevelAccess: true, disableGlobalFilters: true, draftCurrency: currency);
+
+        this.Add(entity);
+
+        // Said here because a host that drafts may not record the history of its saves; one that does finds
+        // this line pending and adds no second one.
+        WarrantyClaimHistory.Instance.Record(this.db, historyNote);
+
+        try
+        {
+            await this.SaveChangesAsync();
+        }
+        catch (DuplicateIdempotencyKeyException)
+        {
+            // The key had already made a claim: the unique index kept that one.
+            this.db.ChangeTracker.Clear();
+
+            if (await this.FindDraftedAsync(idempotencyKey) is { } winner)
+                return (winner.ID, winner.ClaimNumber, false);
+
+            throw;
+        }
+
+        return (entity.ID, entity.ClaimNumber, true);
+    }
+
+    /// <summary>The claim a key has already made, deleted or not. One narrow read: no lines are loaded.</summary>
+    public async Task<(long ID, string ClaimNumber)?> FindDraftedAsync(Guid idempotencyKey)
+    {
+        var q = await this.GetIQueryable(disableDefaultDataLevelAccess: true, disableGlobalFilters: true);
+
+        var found = await q
+            .Where(x => x.IdempotencyKey == idempotencyKey)
+            .Select(x => new { x.ID, x.ClaimNumber })
+            .FirstOrDefaultAsync();
+
+        return found is null ? null : (found.ID, found.ClaimNumber);
     }
 
     private async Task<decimal?> GetCurrentCurrencyRateAsync(string currency) =>
@@ -274,6 +389,11 @@ public class WarrantyClaimRepository :
 
         return (currency, companyBranchID);
     }
+
+    /// <summary>The currency and rate a claim drafted for this branch will get, for pricing its parts before it is saved.</summary>
+    public Task<WarrantyClaimCurrencyDTO> GetDraftCurrencyAsync(long companyBranchID, string? franchise) =>
+        this.warrantyClaimService.ResolveCurrencyAsync(
+            stored: null, companyBranchID, franchise, requestedRate: null, canSetRate: false, this.GetCurrentCurrencyRateAsync, this.GetCurrentLaborRateAsync);
 
     public void GenerateCSVEntries(WarrantyClaim entity)
     {
@@ -411,6 +531,9 @@ public class WarrantyClaimRepository :
     {
         ClaimActionAccess.RequireAllowed(actionType, this.isDistributor);
 
+        if (actionType == UpdateStatusActionTypes.SubmitToDistributor)
+            EnsureDraftsAreComplete(items);
+
         this.sharedClaimService.UpdateClaimStatus(
             items.Select(x => (IClaim)x).ToList(),
             actionType, inputText
@@ -470,6 +593,22 @@ public class WarrantyClaimRepository :
         return claim is null || claim.IsDeleted
             ? throw new ShiftEntityException(new Message("Not Found", "This claim does not exist."), httpStatusCode: (int)System.Net.HttpStatusCode.NotFound)
             : claim;
+    }
+
+    /// <summary>
+    /// A drafted claim is saved with only what another system knew, and submitting from the claim list does not
+    /// go through the form. So it is submitted only after a save from the form has completed it. The flag says
+    /// so; the form says what is missing.
+    /// </summary>
+    private static void EnsureDraftsAreComplete(List<WarrantyClaim> items)
+    {
+        var incomplete = items.Where(x => x.NeedsCompletion).Select(x => new Message($"Claim #{x.ClaimNumber}", "Not completed yet.")).ToList();
+
+        if (incomplete.Count > 0)
+            throw new ShiftEntityException(new Message(
+                "Complete the drafted claims first",
+                "These claims were drafted for you and are not complete yet. Open each one, complete it and save it, then submit.",
+                incomplete));
     }
 
     /// <summary>

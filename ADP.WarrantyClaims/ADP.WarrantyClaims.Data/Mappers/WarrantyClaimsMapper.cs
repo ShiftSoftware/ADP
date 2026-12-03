@@ -82,7 +82,9 @@ public class WarrantyClaimsMapper : ShiftMapperBase
             .ReverseMap()
             .ForMember(e => e.WarrantyClaimLaborLines, opt => opt.Condition((dto, _, _) => dto.WarrantyClaimLaborLines != null))
             .ForMember(e => e.WarrantyClaimSubletLines, opt => opt.Condition((dto, _, _) => dto.WarrantyClaimSubletLines != null))
-            .ForMember(e => e.WarrantyClaimPartLines, opt => opt.Condition((dto, _, _) => dto.WarrantyClaimPartLines != null));
+            .ForMember(e => e.WarrantyClaimPartLines, opt => opt.Condition((dto, _, _) => dto.WarrantyClaimPartLines != null))
+            // The repository's: set by CreateDraftAsync, cleared by the save that completes the draft.
+            .ForMember(e => e.NeedsCompletion, opt => opt.Ignore());
 
         // `Loading` has NO entity source - WarrantyClaimPartLine has no such column - because it is a pure client-side
         // spinner flag: the Blazor claim form sets it around a lookup and reads it to show a progress indicator. It

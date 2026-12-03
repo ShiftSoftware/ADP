@@ -156,6 +156,12 @@ public class WarrantyClaimDTO : ShiftEntityViewAndUpsertDTO
 
     public List<ShiftFileDTO>? Attachments { get; set; }
 
+    /// <summary>
+    /// A draft another system asked for, not yet completed on the form: its unknown hours and prices show as
+    /// not entered. Read-only: the server clears it on the save that completes the claim.
+    /// </summary>
+    public bool NeedsCompletion { get; set; }
+
     /// <summary>Newest first. Read-only: a save ignores it.</summary>
     public List<CaseStatusHistoryDTO<ClaimStatus>> StatusHistory { get; set; } = new();
 }

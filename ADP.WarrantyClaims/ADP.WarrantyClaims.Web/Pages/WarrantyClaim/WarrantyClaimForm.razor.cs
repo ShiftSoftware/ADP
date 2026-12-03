@@ -406,6 +406,24 @@ public partial class WarrantyClaimForm
             e.ShouldPreventDefault = true;
     }
 
+    // Franchise and Year Model pick the flat-rate hours, so they lock once the claim has labor lines. A drafted
+    // claim arrives with its lines and maybe without either, so there they stay editable and a change reloads the hours.
+    private bool IsFlatRateKeyLocked => TheItem?.WarrantyClaimLaborLines.Count > 0 && TheItem?.NeedsCompletion != true;
+
+    private async Task FlatRateKeyChanged()
+    {
+        await this.FlatRateComponentChanged();
+
+        // No manual for the new franchise and year: the lines keep their hours rather than all losing them.
+        if (TheItem?.NeedsCompletion != true || Mode < FormModes.Edit || this.FlatRates.Count == 0)
+            return;
+
+        foreach (var line in TheItem.WarrantyClaimLaborLines.Where(x => !string.IsNullOrWhiteSpace(x.OperationNumber)))
+            LaborChanged(line, line.OperationNumber!);
+
+        StateHasChanged();
+    }
+
     private async Task FlatRateComponentChanged()
     {
         this.FlatRates.Clear();

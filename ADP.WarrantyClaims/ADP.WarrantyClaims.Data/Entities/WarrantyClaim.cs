@@ -22,8 +22,17 @@ public class WarrantyClaim : ShiftEntity<WarrantyClaim>,
     IEntityHasCompany<WarrantyClaim>,
     IEntityHasCompanyBranch<WarrantyClaim>,
     IEntityHasUniqueHash<WarrantyClaim>,
+    IEntityHasIdempotencyKey<WarrantyClaim>,
     IShiftEntityReplication
 {
+    // Set on a claim another system asked for (WarrantyClaimRepository.CreateDraftAsync): the same request made
+    // twice finds the first claim. A claim typed in on the form has none.
+    public Guid? IdempotencyKey { get; set; }
+
+    // A draft created from what another system knew, with unknown hours and prices stored as 0. It stays set
+    // until a save from the form passes the form's full checks; until then the claim can not be submitted.
+    public bool NeedsCompletion { get; set; }
+
     public string ClaimNumber { get; set; } = default!;
     public string? InvoiceNo { get; set; }
     public string? DealerCode { get; set; } = default!;

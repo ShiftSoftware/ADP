@@ -11,6 +11,7 @@
 @inject IOptions<WarrantyClaimsWebOptions> WCOptions
 @inject HttpClient Http
 @inject ITypeAuthService TypeAuthService
+@inject IEnumerable<IWarrantyClaimFormSection> FormSections
 
 @inherits ShiftForm<WarrantyClaimForm, WarrantyClaimDTO>
 
@@ -112,6 +113,14 @@
                         </div>
                     </div>
                 </MudAlert>
+            </MudItem>
+        }
+
+        @* Consumer-supplied sections: each registered IWarrantyClaimFormSection that applies to the claim. *@
+        @foreach (var section in FormSections.Where(x => x.AppliesTo(TheItem)))
+        {
+            <MudItem lg="12" md="12" sm="12" xs="12">
+                <DynamicComponent Type="section.ComponentType" Parameters="@(new Dictionary<string, object?> { ["Claim"] = TheItem })" />
             </MudItem>
         }
 
@@ -302,9 +311,9 @@
                                                Label="Franchise"
                                                Value="TheItem.Franchise"
                                                For="@(() => TheItem.Franchise)"
-                                               ReadOnly="@(TheItem?.WarrantyClaimLaborLines.Count > 0)"
-                                               Disabled="@(TheItem?.WarrantyClaimLaborLines.Count > 0)"
-                                               ValueChanged="async (string newValue) => { TheItem.Franchise = newValue; await this.FlatRateComponentChanged(); }">
+                                               ReadOnly="@IsFlatRateKeyLocked"
+                                               Disabled="@IsFlatRateKeyLocked"
+                                               ValueChanged="async (string newValue) => { TheItem.Franchise = newValue; await this.FlatRateKeyChanged(); }">
                                 <MudSelectItem Value="@(Franchises.Toyota.Key)" T="string">@Franchises.Toyota.Value</MudSelectItem>
                                 <MudSelectItem Value="@(Franchises.Lexus.Key)" T="string">@Franchises.Lexus.Value</MudSelectItem>
                             </MudSelectExtended>
@@ -313,9 +322,9 @@
                         <MudItem lg="3" md="4" sm="6" xs="12">
                             <MudNumericFieldExtended Label="Year Model"
                                                      Value="TheItem.YearModel"
-                                                     ReadOnly="@(TheItem?.WarrantyClaimLaborLines.Count > 0)"
-                                                     Disabled="@(TheItem?.WarrantyClaimLaborLines.Count > 0)"
-                                                     ValueChanged="async (int? newValue) => { TheItem.YearModel = newValue; await this.FlatRateComponentChanged(); }"
+                                                     ReadOnly="@IsFlatRateKeyLocked"
+                                                     Disabled="@IsFlatRateKeyLocked"
+                                                     ValueChanged="async (int? newValue) => { TheItem.YearModel = newValue; await this.FlatRateKeyChanged(); }"
                                                      For="() => TheItem.YearModel" />
                         </MudItem>
 
