@@ -46,7 +46,7 @@ export const topLevel = [
   "children": [{ "name": "name" }, { "name": "submit" }]
 }`,
     absent:
-      'The form still renders. It fails at submit: `requestEndpoint` is empty, so `onFormSubmit` throws `Request endpoint is not configured`, which surfaces in the error dialog. Until v-current this was worse — `Object.hasOwn(undefined, …)` threw during load and the form sat on its spinner forever; `resolveIsMobileForm` now defaults `data` to `{}`.',
+      'The form still renders. It fails at submit: `requestEndpoint` is empty, so `onFormSubmit` throws `Request endpoint is not configured`, which surfaces in the error dialog. Until v-current this was worse — `Object.hasOwn(undefined, …)` threw during load and the form sat on its spinner forever; `resolveSubmitUrl` defaults `data` to `{}`.',
   },
 
   {
@@ -153,10 +153,10 @@ export const dataKeys = [
   {
     key: 'requestUrl',
     type: 'string',
-    summary: 'Where a browser form POSTs. Used whenever the form is not in mobile mode.',
+    summary: 'Where the form POSTs. In mobile mode `requestAppUrl` is used instead, when it is set.',
     example: `{ "data": { "requestUrl": "https://example.invalid/api/tickets" } }`,
     absent: 'Submit throws `Request endpoint is not configured` and the error dialog opens. Everything before that — validation, step advance, file uploads — still runs.',
-    seeAlso: ['requestMethod', 'isMobileForm', 'requestAppUrl', 'requestAppCheckUrl'],
+    seeAlso: ['requestMethod', 'isMobileForm', 'requestAppUrl'],
   },
 
   {
@@ -172,36 +172,27 @@ export const dataKeys = [
   {
     key: 'requestAppUrl',
     type: 'string',
-    summary: 'Mobile-mode endpoint used when `getMobileToken()` returns a value starting (case-insensitively) with `bearer`. The token is sent as `Authorization`.',
-    example: `{ "data": { "isMobileForm": true, "requestAppUrl": "https://example.invalid/api/app/tickets" } }`,
-    absent: 'In mobile mode with a bearer token, the endpoint is empty and submit throws `Request endpoint is not configured`.',
-    seeAlso: ['isMobileForm', 'requestAppCheckUrl'],
-  },
-
-  {
-    key: 'requestAppCheckUrl',
-    type: 'string',
-    summary: 'The other mobile-mode endpoint — used when the token does not start with `bearer`. The token is then sent as a `verification-token` header instead.',
-    example: `{ "data": { "isMobileForm": true, "requestAppCheckUrl": "https://example.invalid/api/appcheck/tickets" } }`,
-    absent: 'Same failure as above, for the non-bearer branch.',
-    seeAlso: ['isMobileForm', 'requestAppUrl'],
+    summary: 'Where the form POSTs in mobile mode: the app route of the same backend. The submit is otherwise identical to the web one, including the reCAPTCHA token.',
+    example: `{ "data": { "requestUrl": "https://example.invalid/api/website/tickets", "requestAppUrl": "https://example.invalid/api/app/tickets" } }`,
+    absent: 'Mobile mode posts to `requestUrl`, exactly as the web does.',
+    seeAlso: ['isMobileForm', 'requestUrl'],
   },
 
   {
     key: 'isMobileForm',
     type: 'boolean',
     summary:
-      'Switches the whole submit path: no reCAPTCHA script is injected at load, no reCAPTCHA token at submit, and the endpoint comes from `requestAppUrl` / `requestAppCheckUrl`. The check is `Object.hasOwn(data, "isMobileForm")`, not truthiness, so `"isMobileForm": false` in the structure deliberately overrides a `is-mobile-form` attribute set to true on the element.',
-    example: `{ "data": { "isMobileForm": false, "requestUrl": "https://example.invalid/api/tickets" } }`,
+      'Picks the endpoint: `requestAppUrl` when on, `requestUrl` when off. reCAPTCHA loads and runs the same in both modes. The check is `Object.hasOwn(data, "isMobileForm")`, not truthiness, so `"isMobileForm": false` in the structure deliberately overrides an `is-mobile-form` attribute set to true on the element.',
+    example: `{ "data": { "isMobileForm": false, "requestUrl": "https://example.invalid/api/app/tickets" } }`,
     absent: 'Falls back to the component prop `isMobileForm`, which defaults to `false`.',
-    seeAlso: ['recaptchaKey', 'requestAppUrl', 'requestAppCheckUrl'],
+    seeAlso: ['requestAppUrl', 'recaptchaKey'],
   },
 
   {
     key: 'recaptchaKey',
     type: 'string',
     summary:
-      'Site key for reCAPTCHA v3. When present and not in mobile mode, `formDidLoadHandler` appends `https://www.google.com/recaptcha/api.js?render=<key>&hl=<language>` to `document.head`, and submit calls `grecaptcha.execute(key, { action: "submit" })` and sends the result as a `Recaptcha-Token` header. `form-file` does the same before asking for its signed-upload URLs.',
+      'Site key for reCAPTCHA v3, used in both modes. When present, `formDidLoadHandler` appends `https://www.google.com/recaptcha/api.js?render=<key>&hl=<language>` to `document.head`, and submit calls `grecaptcha.execute(key, { action: "submit" })` and sends the result as a `Recaptcha-Token` header. `form-file` does the same before asking for its signed-upload URLs.',
     example: `{
   "data": {
     "requestUrl": "https://example.invalid/api/tickets",
@@ -1145,20 +1136,8 @@ export const wireFormat = {
     {
       name: 'Recaptcha-Token',
       value: 'grecaptcha.execute(data.recaptchaKey, { action: "submit" })',
-      when: 'Browser mode only, and only when `data.recaptchaKey` is set. Omit the key and this header never appears — which is what every example on this page does.',
+      when: 'Both modes, whenever `data.recaptchaKey` is set. Omit the key and this header never appears — which is what every example on this page does.',
       example: `{ "data": { "requestUrl": "https://example.invalid/api/tickets" } }`,
-    },
-    {
-      name: 'Authorization',
-      value: 'the value returned by the getMobileToken prop',
-      when: 'Mobile mode, when that token starts (case-insensitively) with `bearer`. The endpoint then comes from `data.requestAppUrl`.',
-      example: `{ "data": { "isMobileForm": true, "requestAppUrl": "https://example.invalid/api/app/tickets" } }`,
-    },
-    {
-      name: 'verification-token',
-      value: 'the value returned by the getMobileToken prop',
-      when: 'Mobile mode, when the token does NOT start with `bearer`. The endpoint then comes from `data.requestAppCheckUrl`.',
-      example: `{ "data": { "isMobileForm": true, "requestAppCheckUrl": "https://example.invalid/api/appcheck/tickets" } }`,
     },
     {
       name: '<your own>',

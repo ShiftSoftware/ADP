@@ -9,6 +9,13 @@ import { formatISO, parse } from 'date-fns';
 import { now } from '~lib/clock';
 import { adpFetch, afterFormCreated, afterFormReady, emitFormLoading, formErrorEmitter, formSubmittedEmitter, requestInfo } from '~features/host-bridge';
 
+export const resolveSubmitUrl = (structure: { data?: Record<string, any> } | undefined, isMobileFormProp: boolean | undefined): string => {
+  const data = structure?.data ?? {};
+  // @ts-ignore -- Object.hasOwn is ES2022; tsconfig targets es2021
+  const isMobileForm = Object.hasOwn(data, 'isMobileForm') ? !!data.isMobileForm : !!isMobileFormProp;
+  return (isMobileForm && data.requestAppUrl) || data.requestUrl;
+};
+
 export type FormLanguageChange = {
   form: FormHook<any>;
   locale: Record<string, any>;
@@ -250,7 +257,7 @@ export const onFormSubmit = async <T>({ context, formValues, middleware, afterSu
 
     if (context.structure?.data?.extraHeader) header = { ...header, ...context.structure?.data?.extraHeader };
 
-    let requestEndpoint = context.structure?.data?.requestUrl;
+    let requestEndpoint = resolveSubmitUrl(context.structure, context.isMobileForm);
     if (context.structure?.data?.recaptchaKey) {
       const token = await grecaptcha.execute(context.structure?.data?.recaptchaKey, { action: 'submit' });
       header['Recaptcha-Token'] = token;
