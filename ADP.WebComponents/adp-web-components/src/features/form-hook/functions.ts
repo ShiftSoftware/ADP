@@ -9,21 +9,6 @@ import { formatISO, parse } from 'date-fns';
 import { now } from '~lib/clock';
 import { adpFetch, afterFormCreated, afterFormReady, emitFormLoading, formErrorEmitter, formSubmittedEmitter, requestInfo } from '~features/host-bridge';
 
-/**
- * `data` is optional on the structure type, and `Object.hasOwn(undefined, ...)`
- * throws. That throw landed in `formDidLoadHandler` before `formContext.form`
- * was ever assigned, so a form given a malformed structure -- or none at all --
- * never mounted `form-structure` and sat on its loader forever. The
- * "wrong form structure" panel was unreachable, because it only renders inside
- * the component that never mounted.
- *
- * A present-but-false `isMobileForm` still has to beat the prop, so this is a
- * key check rather than a truthiness check.
- */
-export const resolveIsMobileForm = (structure: { data?: Record<string, any> } | undefined, fallback: boolean) =>
-  // @ts-ignore -- Object.hasOwn is ES2022; tsconfig targets es2021
-  Object.hasOwn(structure?.data ?? {}, 'isMobileForm') ? !!structure.data.isMobileForm : fallback;
-
 export type FormLanguageChange = {
   form: FormHook<any>;
   locale: Record<string, any>;
@@ -108,7 +93,6 @@ export type FormDidLoadHandler<B> = {
   gistId?: string;
   form: FormHook<B>;
   structureUrl?: string;
-  isMobileForm: boolean;
   language: LanguageKeys;
   localeLanguage: LanguageKeys;
   structure: Record<string, any>;
@@ -129,22 +113,18 @@ export const formDidLoadHandler = async <T, B>(formContext: FormDidLoadHandler<B
 
   await formContext.changeLanguage(formContext.language);
 
-  const isMobileForm = resolveIsMobileForm(formContext.structure, formContext.isMobileForm);
+  try {
+    const key = formContext.structure?.data?.recaptchaKey;
+    if (key) {
+      const script = document.createElement('script');
+      script.src = `https://www.google.com/recaptcha/api.js?render=${key}&hl=${formContext.language}`;
+      script.async = true;
+      script.defer = true;
 
-  if (!isMobileForm) {
-    try {
-      const key = formContext.structure?.data?.recaptchaKey;
-      if (key) {
-        const script = document.createElement('script');
-        script.src = `https://www.google.com/recaptcha/api.js?render=${key}&hl=${formContext.language}`;
-        script.async = true;
-        script.defer = true;
-
-        document.head.appendChild(script);
-      }
-    } catch (error) {
-      console.log(error);
+      document.head.appendChild(script);
     }
+  } catch (error) {
+    console.log(error);
   }
 
   formContext.form = new FormHook<B>(formContext, validator);
@@ -270,25 +250,10 @@ export const onFormSubmit = async <T>({ context, formValues, middleware, afterSu
 
     if (context.structure?.data?.extraHeader) header = { ...header, ...context.structure?.data?.extraHeader };
 
-    let requestEndpoint = '';
-    const isMobileForm = resolveIsMobileForm(context.structure, context.isMobileForm);
-
-    if (isMobileForm) {
-      const token = await context.getMobileToken();
-
-      if (token.toLowerCase().startsWith('bearer')) {
-        header['Authorization'] = token;
-        requestEndpoint = context.structure?.data?.requestAppUrl;
-      } else {
-        header['verification-token'] = token;
-        requestEndpoint = context.structure?.data?.requestAppCheckUrl;
-      }
-    } else {
-      requestEndpoint = context.structure?.data?.requestUrl;
-      if (context.structure?.data?.recaptchaKey) {
-        const token = await grecaptcha.execute(context.structure?.data?.recaptchaKey, { action: 'submit' });
-        header['Recaptcha-Token'] = token;
-      }
+    let requestEndpoint = context.structure?.data?.requestUrl;
+    if (context.structure?.data?.recaptchaKey) {
+      const token = await grecaptcha.execute(context.structure?.data?.recaptchaKey, { action: 'submit' });
+      header['Recaptcha-Token'] = token;
     }
 
     if (context.isDev) requestEndpoint = requestEndpoint.replaceAll('production=true', 'production=false');

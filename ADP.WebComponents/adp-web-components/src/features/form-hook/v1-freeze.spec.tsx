@@ -1009,17 +1009,6 @@ const coverageCases: Case[] = [
     fill: [['name', 'Test Person']],
   },
   {
-    id: 'coverage mobile submit',
-    component: 'general-form',
-    structure: {
-      data: { isMobileForm: true, requestAppUrl: `${SUBMIT}/app`, requestAppCheckUrl: `${SUBMIT}/app-check` },
-      tag: 'div',
-      children: [{ name: 'name' }],
-    },
-    hostProps: { getMobileToken: () => 'Bearer mobile-token' },
-    fill: [['name', 'Test Person']],
-  },
-  {
     id: 'coverage structure from a url',
     component: 'general-form',
     hostProps: { structureUrl: `${API}/structures/callback.json` },

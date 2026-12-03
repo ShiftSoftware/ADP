@@ -61,7 +61,6 @@ export interface FormHookInterface<T> {
   language?: LanguageKeys;
   renderedFields?: string[];
   structureRendered?: boolean;
-  getMobileToken?: () => string;
   structure?: FormElementStructure<any>;
   formSubmit: (formValues: T) => void;
   setIsLoading?: (loading: boolean) => void;
