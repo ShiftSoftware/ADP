@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using ShiftSoftware.ADP.Lookup.Services.DuckDB.Parts;
 using ShiftSoftware.ADP.Lookup.Services.Services;
 using ShiftSoftware.ShiftEntity.Core;
 
@@ -13,6 +14,26 @@ public static class IServiceCollectionExtensions
             x.GetRequiredService<global::DuckDB.NET.Data.DuckDBConnection>(),
             x.GetRequiredService<IHashIdService>()));
         services.AddScoped<IVehicleReportService, DuckDBVehicleReportService>();
+
+        return services;
+    }
+
+    /// <summary>
+    /// Makes <paramref name="store"/> the part lookup's storage, in place of the Cosmos default that
+    /// <c>AddLookupService</c> registers only while no part storage has been chosen; after this call
+    /// the container holds exactly one, in any call order. The manufacturer-lookup requests and the
+    /// lookup log stay in Cosmos.
+    /// </summary>
+    public static IServiceCollection AddDuckDBPartLookup(this IServiceCollection services, PartLookupStore store)
+    {
+        if (store is null)
+            throw new System.ArgumentNullException(nameof(store));
+
+        services.RemoveAll<IPartLookupStorageService>();
+        services.AddSingleton(store);
+        services.AddScoped<IPartLookupStorageService>(x => new DuckDBPartLookupStorageService(
+            x.GetRequiredService<PartLookupStore>(),
+            x.GetService<LookupOptions>()));
 
         return services;
     }

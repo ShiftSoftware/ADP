@@ -232,6 +232,18 @@ public sealed class SnapshotTableDefinition<TRow> : SnapshotTableDefinition
         if (properties.Count == 0)
             throw new InvalidOperationException($"Typed snapshot row {typeof(TRow).Name} has no stored properties left.");
 
+        // Checked on the stored properties, after the exclusions: a model may carry two properties
+        // whose names differ only in case (an "id" and an "ID") as long as the table leaves one out.
+        var duplicates = properties
+            .GroupBy(property => property.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .ToList();
+        if (duplicates.Count > 0)
+            throw new InvalidOperationException(
+                $"Typed snapshot row {typeof(TRow).Name} has case-insensitive duplicate properties: {string.Join(", ", duplicates)}. " +
+                "Exclude all but one of each with SnapshotTypedTableOptions.Excluding.");
+
         var jsonProperties = new List<PropertyInfo>();
         var columns = new List<SnapshotColumn>(properties.Count);
         foreach (var property in properties)
@@ -263,15 +275,6 @@ public sealed class SnapshotTableDefinition<TRow> : SnapshotTableDefinition
 
         if (properties.Count == 0)
             throw new InvalidOperationException($"Typed snapshot row {typeof(TRow).Name} has no writable public properties.");
-
-        var duplicates = properties
-            .GroupBy(property => property.Name, StringComparer.OrdinalIgnoreCase)
-            .Where(group => group.Count() > 1)
-            .Select(group => group.Key)
-            .ToList();
-        if (duplicates.Count > 0)
-            throw new InvalidOperationException(
-                $"Typed snapshot row {typeof(TRow).Name} has case-insensitive duplicate properties: {string.Join(", ", duplicates)}.");
 
         return properties;
     }

@@ -119,6 +119,38 @@ public sealed class TypedSnapshotTableDefinitionTests
         Assert.DoesNotContain(table.Columns, column => column.Name == "Tags");
     }
 
+    private sealed class CaseTwinModel
+    {
+        public string? id { get; set; }
+        public long? ID { get; set; }
+        public string? Code { get; set; }
+    }
+
+    [Fact]
+    public void CaseInsensitiveTwins_AreRefused_UntilAllButOneIsExcluded()
+    {
+        var refused = Assert.Throws<InvalidOperationException>(
+            () => new SnapshotTableDefinition<CaseTwinModel>("Twins", SnapshotTypedTableOptions.ForExternalModel));
+        Assert.Contains("case-insensitive duplicate properties: id", refused.Message);
+
+        // The refusal is per definition, not per type: the same model is usable once a twin is left out.
+        var table = new SnapshotTableDefinition<CaseTwinModel>("Twins",
+            SnapshotTypedTableOptions.ForExternalModel.Excluding(nameof(CaseTwinModel.ID)));
+
+        Assert.Equal(["id", "Code"], table.Columns.Select(column => column.Name));
+        Assert.Equal("id", table.Column(row => row.id));
+        Assert.Throws<ArgumentException>(() => table.Column(row => row.ID));
+
+        var row = table.Read(new DirtyRow("k", DateTime.UtcNow, false, null, new Dictionary<string, object?>
+        {
+            ["id"] = "k",
+            ["Code"] = "C",
+        }));
+        Assert.Equal("k", row.id);
+        Assert.Null(row.ID);
+        Assert.Equal("C", row.Code);
+    }
+
     private sealed class ExampleDocument
     {
         public string id { get; set; } = "model-id-must-not-win";

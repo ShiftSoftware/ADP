@@ -1,5 +1,6 @@
 using Microsoft.Azure.Cosmos;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using ShiftSoftware.ADP.Lookup.Services.Services;
 using System;
 
@@ -34,6 +35,9 @@ public static class IServiceCollectionExtensions
 
         services.AddScoped<ILogCosmosService>(x => new LogCosmosService(x.GetRequiredService<LookUpCosmosClient>()));
         services.AddScoped(x => new PartLookupCosmosService(x.GetRequiredService<LookUpCosmosClient>(), options));
+
+        // Cosmos is the part storage unless the host chose another (AddDuckDBPartLookup), in either call order.
+        services.TryAddScoped<IPartLookupStorageService>(x => new CosmosPartLookupStorageService(x.GetRequiredService<PartLookupCosmosService>()));
         services.AddScoped(x => new ServiceCosmosService(x.GetRequiredService<LookUpCosmosClient>()));
 
         // Service menus ARE registered here now: they are part of the vehicle lookup result
