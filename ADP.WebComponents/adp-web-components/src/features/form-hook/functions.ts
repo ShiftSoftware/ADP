@@ -9,7 +9,6 @@ import { formatISO, parse } from 'date-fns';
 import { now } from '~lib/clock';
 import { adpFetch, afterFormCreated, afterFormReady, emitFormLoading, formErrorEmitter, formSubmittedEmitter, requestInfo } from '~features/host-bridge';
 
-// A present-but-false `data.isMobileForm` beats the prop, so this is a key check, not a truthiness check.
 export const resolveSubmitUrl = (structure: { data?: Record<string, any> } | undefined, isMobileFormProp: boolean | undefined): string => {
   const data = structure?.data ?? {};
   // @ts-ignore -- Object.hasOwn is ES2022; tsconfig targets es2021
