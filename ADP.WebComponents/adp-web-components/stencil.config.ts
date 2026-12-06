@@ -9,6 +9,7 @@ import tailwind, { tailwindHMR, setPluginConfigurationDefaults } from 'stencil-t
 import tailwindcss from 'tailwindcss';
 import tailwindConf from './tailwind.config';
 import autoprefixer from 'autoprefixer';
+import { versionedTagSuffix } from './src/global/lib/tag-suffix';
 
 // A styleUrl file whose first line is `/* tailwind: off */` is built without Tailwind's preflight;
 // it imports src/components/style/base.css instead.
@@ -23,6 +24,22 @@ function isPlainCss(file: string): boolean {
   }
 }
 
+const componentTags = (fs.readdirSync('src/components', { recursive: true }) as string[])
+  .filter(file => file.endsWith('.tsx'))
+  .flatMap(file => [...fs.readFileSync(path.join('src/components', file), 'utf8').matchAll(/\btag:\s*'([a-z0-9-]+)'/g)].map(match => match[1]));
+const tagSuffix = versionedTagSuffix(JSON.parse(fs.readFileSync('package.json', 'utf8')).version);
+const tagInSelector = () => new RegExp(`(?<![\\w.#="'-])(${componentTags.join('|')})(?![\\w-])`, 'g');
+
+// A tag that src/global/lib/tag-isolation.ts renamed at runtime must still match the CSS written for its plain name.
+const versionedTagSelectors = {
+  postcssPlugin: 'versioned-tag-selectors',
+  Rule(rule: any) {
+    if (rule.selector.includes(tagSuffix)) return;
+    const renamed = rule.selectors.filter((selector: string) => tagInSelector().test(selector)).map((selector: string) => selector.replace(tagInSelector(), `$1${tagSuffix}`));
+    if (renamed.length) rule.selectors = [...rule.selectors, ...renamed];
+  },
+};
+
 setPluginConfigurationDefaults({
   tailwindConf: (filename: string, { content, corePlugins }: any) => ({
     ...tailwindConf,
@@ -30,7 +47,7 @@ setPluginConfigurationDefaults({
     corePlugins: { ...corePlugins, preflight: isPlainCss(filename) ? false : corePlugins.preflight },
   }),
   postcss: {
-    plugins: [tailwindcss(), autoprefixer()],
+    plugins: [tailwindcss(), autoprefixer(), versionedTagSelectors],
   },
 });
 

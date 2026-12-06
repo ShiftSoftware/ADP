@@ -1,4 +1,4 @@
-import { FunctionalComponent, h } from '@stencil/core';
+import { FunctionalComponent, h, transformTag } from '@stencil/core';
 
 /** The --settle token (lookup-tokens.css) when the stylesheet cannot be read, as in tests. */
 const DEFAULT_SETTLE_MS = 480;
@@ -97,7 +97,7 @@ export const LookupTabs: FunctionalComponent<LookupTabsProps> = ({ active, panel
 export const reviveDormantMeasurements = (root: ParentNode | null | undefined) => {
   if (!root) return;
   root.querySelectorAll('*').forEach(element => {
-    if (element.tagName === 'FLEXIBLE-CONTAINER') {
+    if (element.tagName === transformTag('flexible-container').toUpperCase()) {
       const container = Array.from(element.children).find(child => child.classList.contains('flexible-container')) as HTMLElement | undefined;
       if (container && (element as unknown as { isOpened?: boolean }).isOpened !== false && container.style.height === '0px') {
         container.style.height = 'auto';
