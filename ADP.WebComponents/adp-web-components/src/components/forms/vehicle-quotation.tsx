@@ -122,8 +122,6 @@ export class VehicleQuotationForm implements FormHookInterface<VehicleQuotation>
         'Accept-Language': this.localeLanguage || 'en',
         'Content-Type': 'application/json',
         ...platformHeader(this.structure, this.isMobileForm),
-        ...this.extraHeader,
-        ...this.structure?.data?.extraHeader,
       };
 
       let requestEndpoint = resolveSubmitUrl(this.structure, this.isMobileForm);

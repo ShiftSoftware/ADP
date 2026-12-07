@@ -238,7 +238,7 @@ export const dataKeys = [
     type: 'Record<string, string | string[]>',
     summary:
       'A tiny rewrite language applied to the payload just before it is sent, in object-key order. Four behaviours, chosen by the shape of each entry:\n' +
-      '1. value is an ARRAY — join. Each item is looked up in the payload; if there is no such key the item is used as a literal. An empty field is left out together with its separator, so `["vehicle", " - ", "year"]` with no year gives just the vehicle. The result is assigned to the entry key. Source fields are NOT removed.\n' +
+      '1. value is an ARRAY — join. Each item is looked up in the payload; if there is no such key the item is used as a literal. An empty field is left out together with its separator. The result is assigned to the entry key. Source fields are NOT removed.\n' +
       '2. key starts with `parse date: ` — `payload[rest] = parse(payload[rest], <value>, now(today))` using the date-fns format in the value and the form’s optional `today` clock. Produces a Date object.\n' +
       '3. key starts with `format date: ` — `payload[rest] = formatISO(payload[rest])`. The value is ignored; any non-empty string works, so write something self-documenting.\n' +
       '4. anything else — RENAME AND MOVE: `additionalData[<value>] = payload[<key>]`, then `delete payload[<key>]`.\n' +
@@ -1136,7 +1136,7 @@ export const wireFormat = {
     {
       name: 'Platform',
       value: '`Android` or `iOS`, read from the user agent',
-      when: 'Mobile mode only, when the user agent names one of them. `extraHeader` overrides it. The endpoint has to allow this header in its CORS rules.',
+      when: 'Mobile mode only, when the user agent names one of them. `extraHeader` overrides it, except on `vehicle-quotation-form`, which ignores `extraHeader`. The endpoint has to allow this header in its CORS rules.',
       example: `{ "Platform": "Android" }`,
     },
     {

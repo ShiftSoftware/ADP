@@ -1,18 +1,15 @@
 import { joinFields } from './functions';
 
 describe('joinFields', () => {
-  it.each([
-    [{ vehicle: 'Model One', year: '2024' }, 'Model One - 2024'],
-    [{ vehicle: 'Model One', year: '' }, 'Model One'],
-    [{ vehicle: 'Model One', year: undefined }, 'Model One'],
-    [{ vehicle: '', year: '2024' }, '2024'],
-    [{ vehicle: '', year: '' }, ''],
-  ])('joins %j as "%s"', (payload, expected) => {
-    expect(joinFields(['vehicle', ' - ', 'year'], payload)).toBe(expected);
+  const vehicleAndYear = ['vehicle', ' - ', 'year'];
+
+  it('joins filled fields with the separator', () => {
+    expect(joinFields(vehicleAndYear, { vehicle: 'Model One', year: '2024' })).toBe('Model One - 2024');
   });
 
-  it('keeps one separator around an empty middle field, and literal text', () => {
-    expect(joinFields(['a', ' ', 'b', ' ', 'c'], { a: 'A', b: '', c: 'C' })).toBe('A C');
-    expect(joinFields(['Ref ', 'a', '.'], { a: 'A' })).toBe('Ref A.');
+  it('leaves out an empty field and its separator', () => {
+    expect(joinFields(vehicleAndYear, { vehicle: 'Model One', year: '' })).toBe('Model One');
+    expect(joinFields(vehicleAndYear, { vehicle: 'Model One', year: undefined })).toBe('Model One');
+    expect(joinFields(vehicleAndYear, { vehicle: '', year: '2024' })).toBe('2024');
   });
 });

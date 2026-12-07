@@ -322,6 +322,7 @@ const coreProps = () => [
       '  the extraHeader PROP first, then structure.data.extraHeader,',
       'so on a key collision the STRUCTURE WINS for headers. Recaptcha-Token, Authorization',
       'and verification-token are set after this merge and cannot be overridden from here.',
+      'Declared but never read by vehicle-quotation-form.',
     ].join('\n'),
   },
 ];
@@ -617,8 +618,10 @@ export const components = [
       '                       so the only theming hook is structure.data.theme.',
       '  * stepChangeCallback - not declared at all (it is dead on the others anyway).',
       '',
-      'DECLARED BUT IGNORED - this exists on the element and in the generated types, and',
-      'the hand-written submit never reads it:',
+      'DECLARED BUT IGNORED - these exist on the element and in the generated types, and',
+      'the hand-written submit never reads them:',
+      '  * extraHeader  - headers are built inline as Brand / Accept-Language /',
+      '                   Content-Type, plus Platform in mobile mode.',
       '  * extraPayload - only structure.data.extraPayload is merged; the PROP is dropped.',
       '',
       'OTHER submit-path differences:',
@@ -635,7 +638,7 @@ export const components = [
       '    a { event: "get_a_quote", ... } push after a successful submit.',
       '',
       'The props, callbacks and methods listed below are the ones this component actually',
-      'has; a warning marks the inert one.',
+      'has; the warnings mark the inert ones.',
     ].join('\n'),
     props: patch(omit(coreProps(), ['theme']), {
       structure: {
@@ -660,7 +663,17 @@ export const components = [
           "  children: [{ name: 'vehicle' }, { name: 'dealer' }, { name: 'name' }, { name: 'phone' }, { name: 'submit' }],",
           '};',
         ].join('\n'),
-        warning: ['Same two traps as everywhere else - property only, and no @Watch("structure"), so', 'reassigning it after mount does nothing.'].join('\n'),
+        warning: [
+          'Same two traps as everywhere else - property only, and no @Watch("structure"), so',
+          'reassigning it after mount does nothing.',
+        ].join('\n'),
+      },
+      extraHeader: {
+        warning: [
+          'INERT on vehicle-quotation-form. The prop is declared, and the generated types',
+          'advertise it, but the hand-written submit builds its headers inline and never',
+          'reads it. There is no structure-level substitute either.',
+        ].join('\n'),
       },
       extraPayload: {
         warning: [
@@ -1042,13 +1055,14 @@ export const gotchas = [
   },
   {
     id: 'vehicle-quotation-ignores-extra-props',
-    title: 'vehicle-quotation-form declares extraPayload and never reads it.',
+    title: 'vehicle-quotation-form declares extraHeader and extraPayload and reads neither.',
     detail: [
       'It does not go through functionHooks.onFormSubmit. Its formSubmit is written by hand:',
-      'it builds a mapped payload, merges structure.data.extraPayload only, and always POSTs.',
-      'Headers work as on the other forms: the extraHeader prop, then structure.data.extraHeader.',
+      'it builds a mapped payload, builds headers inline as Brand / Accept-Language /',
+      'Content-Type, merges structure.data.extraPayload only, and always POSTs.',
       '',
       'So on this component:',
+      '  * the extraHeader prop is inert, with no structure-level substitute;',
       '  * the extraPayload prop is inert - use structure.data.extraPayload;',
       '  * structure.data.requestMethod is ignored (always POST);',
       '  * structure.data.truncatedFields is ignored;',
@@ -1057,15 +1071,16 @@ export const gotchas = [
       '  * grecaptcha.execute is called unconditionally, in both modes, so a structure',
       '    with no recaptchaKey fails at submit instead of posting.',
       '',
-      'The generated types advertise the inert prop, so TypeScript will not warn you.',
+      'The generated types advertise the inert props, so TypeScript will not warn you.',
     ].join('\n'),
     example: [
       "const form = document.querySelector('vehicle-quotation-form');",
       '',
       '// IGNORED on this component',
       "form.extraPayload = { campaign: 'spring' };",
+      "form.extraHeader = { 'X-Source': 'docs' };",
       '',
-      '// the working equivalent',
+      '// the working equivalent for the payload',
       'form.structure = {',
       '  data: {',
       "    requestUrl: 'https://api.example.invalid/quotations',",
@@ -1075,6 +1090,8 @@ export const gotchas = [
       "  tag: 'div',",
       "  children: [{ name: 'vehicle' }, { name: 'dealer' }, { name: 'name' }, { name: 'phone' }, { name: 'submit' }],",
       '};',
+      '',
+      '// there is no equivalent for the header - the header set is closed',
     ].join('\n'),
   },
   {
