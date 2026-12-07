@@ -16,6 +16,19 @@ export const resolveSubmitUrl = (structure: { data?: Record<string, any> } | und
   return (isMobileForm && data.requestAppUrl) || data.requestUrl;
 };
 
+// An empty field is left out together with the separator that would have joined it.
+export const joinFields = (parts: string[], payload: Record<string, any>): string => {
+  // @ts-ignore -- Object.hasOwn is ES2022; tsconfig targets es2021
+  const isField = (part: string) => Object.hasOwn(payload, part);
+  const isEmptyField = (part: string) => isField(part) && (payload[part] ?? '') === '';
+
+  return parts.reduce((joined, part, index) => {
+    if (isField(part)) return isEmptyField(part) ? joined : joined + payload[part];
+    const joinsNothing = (index > 0 && !joined) || isEmptyField(parts[index + 1]);
+    return joinsNothing ? joined : joined + part;
+  }, '');
+};
+
 export type FormLanguageChange = {
   form: FormHook<any>;
   locale: Record<string, any>;
@@ -213,13 +226,7 @@ export const onFormSubmit = async <T>({ context, formValues, middleware, afterSu
     if (hasAdditionalData) {
       Object.entries(context.structure?.data?.truncatedFields as Record<string, string | string[]>).forEach(([oldKey, truncateValue]) => {
         if (Array.isArray(truncateValue)) {
-          let constructNewValue: string = '';
-
-          truncateValue.forEach(key => {
-            constructNewValue += payload[key.toString()] || key.toString();
-          });
-
-          payload = { ...payload, [oldKey]: constructNewValue };
+          payload = { ...payload, [oldKey]: joinFields(truncateValue, payload) };
         } else if (typeof truncateValue === 'string' && truncateValue) {
           if (oldKey.startsWith('parse date: ')) {
             const tempKey = oldKey.replaceAll('parse date: ', '');
