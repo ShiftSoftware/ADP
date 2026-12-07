@@ -16,16 +16,12 @@ export const resolveSubmitUrl = (structure: { data?: Record<string, any> } | und
   return (isMobileForm && data.requestAppUrl) || data.requestUrl;
 };
 
-// An empty field is left out together with the separator that would have joined it.
 export const joinFields = (parts: string[], payload: Record<string, any>): string => {
-  // @ts-ignore -- Object.hasOwn is ES2022; tsconfig targets es2021
-  const isField = (part: string) => Object.hasOwn(payload, part);
-  const isEmptyField = (part: string) => isField(part) && (payload[part] ?? '') === '';
+  const values = parts.map(part => (part in payload ? (payload[part] ?? '') : part));
 
-  return parts.reduce((joined, part, index) => {
-    if (isField(part)) return isEmptyField(part) ? joined : joined + payload[part];
-    const joinsNothing = (index > 0 && !joined) || isEmptyField(parts[index + 1]);
-    return joinsNothing ? joined : joined + part;
+  return values.reduce((joined, value, index) => {
+    const isUnusedSeparator = !(parts[index] in payload) && ((index > 0 && !joined) || values[index + 1] === '');
+    return isUnusedSeparator ? joined : joined + value;
   }, '');
 };
 

@@ -2,17 +2,14 @@ import { joinFields } from './functions';
 
 describe('joinFields', () => {
   it.each([
-    [{ vehicle: 'Model One', year: '2024' }, 'Model One - 2024'],
-    [{ vehicle: 'Model One', year: '' }, 'Model One'],
-    [{ vehicle: 'Model One', year: undefined }, 'Model One'],
-    [{ vehicle: '', year: '2024' }, '2024'],
-    [{ vehicle: '', year: '' }, ''],
-  ])('joins %j as "%s"', (payload, expected) => {
-    expect(joinFields(['vehicle', ' - ', 'year'], payload)).toBe(expected);
-  });
-
-  it('keeps one separator around an empty middle field, and literal text', () => {
-    expect(joinFields(['a', ' ', 'b', ' ', 'c'], { a: 'A', b: '', c: 'C' })).toBe('A C');
-    expect(joinFields(['Ref ', 'a', '.'], { a: 'A' })).toBe('Ref A.');
+    [['a', ' - ', 'b'], { a: 'A', b: 'B' }, 'A - B'],
+    [['a', ' - ', 'b'], { a: 'A', b: '' }, 'A'],
+    [['a', ' - ', 'b'], { a: 'A', b: undefined }, 'A'],
+    [['a', ' - ', 'b'], { a: '', b: 'B' }, 'B'],
+    [['a', ' - ', 'b'], { a: '', b: '' }, ''],
+    [['a', ' ', 'b', ' ', 'c'], { a: 'A', b: '', c: 'C' }, 'A C'],
+    [['Ref ', 'a', '.'], { a: 'A' }, 'Ref A.'],
+  ])('joins %j of %j as "%s"', (parts, payload, expected) => {
+    expect(joinFields(parts, payload)).toBe(expected);
   });
 });
