@@ -1080,6 +1080,12 @@ coverageCases.push({
   structure: { ...namedQuotation.structure, data: { ...(namedQuotation.structure!.data as Structure), requestAppUrl: `${SUBMIT}/app/vehicle-quotation` } },
   hostProps: { isMobileForm: true },
 });
+coverageCases.push({
+  ...namedQuotation,
+  id: 'coverage vehicle quotation extra headers',
+  structure: { ...namedQuotation.structure, data: { ...(namedQuotation.structure!.data as Structure), extraHeader: { 'X-Structure': 'structure-header' } } },
+  hostProps: { extraHeader: { 'X-Host': 'host-header' } },
+});
 
 const cases = [...exampleCases, ...prototypeCases, ...productionShapeCases, ...coverageCases];
 

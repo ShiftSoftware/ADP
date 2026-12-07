@@ -120,6 +120,8 @@ export class VehicleQuotationForm implements FormHookInterface<VehicleQuotation>
         'Brand': this.structure?.data?.brandId,
         'Accept-Language': this.localeLanguage || 'en',
         'Content-Type': 'application/json',
+        ...this.extraHeader,
+        ...this.structure?.data?.extraHeader,
       };
 
       let requestEndpoint = resolveSubmitUrl(this.structure, this.isMobileForm);
