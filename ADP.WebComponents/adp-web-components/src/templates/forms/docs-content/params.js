@@ -620,7 +620,7 @@ export const components = [
       'DECLARED BUT IGNORED - it exists on the element and in the generated types, and',
       'the hand-written submit never reads it:',
       '  * extraHeader  - headers are built inline as Brand / Accept-Language /',
-      '                   Content-Type only.',
+      '                   Content-Type, plus Platform in mobile mode.',
       '',
       'OTHER submit-path differences:',
       '  * the payload is MAPPED, not passed through: name, phone,',
