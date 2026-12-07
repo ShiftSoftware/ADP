@@ -385,11 +385,13 @@ export class FormHook<T> {
 
     let isRequired = false;
 
-    try {
-      resolvedSchema.validateSyncAt(name, { [name]: undefined }, { context: this.requiredContext });
-    } catch (error) {
-      isRequired = true;
-    }
+    if (validationDescription) {
+      try {
+        resolvedSchema.validateSyncAt(name, { [name]: undefined }, { context: this.requiredContext });
+      } catch (error) {
+        isRequired = true;
+      }
+    } else isRequired = !!this.requiredContext[`${name}Required`];
 
     if (!this.subscribedFields[name])
       this.subscribedFields[name] = {
@@ -455,7 +457,7 @@ export class FormHook<T> {
 
     try {
       // @ts-ignore
-      this.schemaObject.fields[name].validateSync(value, { context: this.requiredContext });
+      this.schemaObject.fields[name]?.validateSync(value, { context: this.requiredContext });
       this.signal([{ name, isError: false }]);
       if (wasError !== false) this.rerender({ inputName: name || '', rerenderForm: true });
       return { isError: false, errorMessage: '' };

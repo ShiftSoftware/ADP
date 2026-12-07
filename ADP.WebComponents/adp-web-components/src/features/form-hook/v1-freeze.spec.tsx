@@ -1080,6 +1080,20 @@ coverageCases.push({
   structure: { ...namedQuotation.structure, data: { ...(namedQuotation.structure!.data as Structure), requestAppUrl: `${SUBMIT}/app/vehicle-quotation` } },
   hostProps: { isMobileForm: true },
 });
+coverageCases.push(
+  { ...namedQuotation, id: 'coverage vehicle quotation host payload', hostProps: { extraPayload: { campaign: 'host', address: 'Test address' } } },
+  {
+    id: 'coverage ssc lookup host payload',
+    component: 'ssc-lookup-form',
+    structure: {
+      data: { requestUrl: `${SUBMIT}/ssc/\${vin}`, requestMethod: 'POST', extraPayload: { campaign: 'spring' } },
+      tag: 'div',
+      children: [{ name: 'vin' }, { name: 'submit' }],
+    },
+    hostProps: { extraPayload: { address: 'Test address' } },
+    fill: [['vin', VALID_VIN]],
+  },
+);
 
 const cases = [...exampleCases, ...prototypeCases, ...productionShapeCases, ...coverageCases];
 
