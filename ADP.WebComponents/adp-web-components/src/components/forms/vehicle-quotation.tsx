@@ -18,6 +18,7 @@ import {
   handleFormSubmit,
   formStructureRenderedHandler,
   getMarketingValues,
+  platformHeader,
   resolveSubmitUrl,
 } from '~features/form-hook';
 import { GeneralFormLocal, LanguageKeys, MultiLingual, sharedFormLocalesSchema } from '~features/multi-lingual';
@@ -120,6 +121,7 @@ export class VehicleQuotationForm implements FormHookInterface<VehicleQuotation>
         'Brand': this.structure?.data?.brandId,
         'Accept-Language': this.localeLanguage || 'en',
         'Content-Type': 'application/json',
+        ...platformHeader(this.structure, this.isMobileForm),
         ...this.extraHeader,
         ...this.structure?.data?.extraHeader,
       };
