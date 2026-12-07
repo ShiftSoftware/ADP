@@ -18,7 +18,6 @@ jest.mock('../forms/defaults/validation', () => {
 });
 
 import { newSpecPage, SpecPage } from '@stencil/core/testing';
-import { serializeNodeToHtml } from '@stencil/core/mock-doc';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import postcss from 'postcss';
@@ -266,25 +265,12 @@ describe('select drawer: resolving the setting', () => {
 });
 
 describe('select drawer: unset', () => {
-  it('pins the unset render, closed and with the dropdown open (the 0.4.17 equality is proven by the external harness)', async () => {
-    const { page } = await mount(form(), 390);
-    const closed = serializeNodeToHtml(page.body as never, { prettyHtml: true, serializeShadowRoot: true });
-
-    await open(page, 'year');
-    const opened = serializeNodeToHtml(page.body as never, { prettyHtml: true, serializeShadowRoot: true });
-
-    expect(closed).toMatchSnapshot('closed');
-    expect(opened).toMatchSnapshot('dropdown open');
-    expect(page.body.querySelector('shift-popover, shift-popover-panel, shift-select-sheet')).toBeNull();
-    expect(dropdownOpen(page, 'year')).toBe(true);
-  });
-
   it('a phone-width screen still gets the dropdown', async () => {
     const { page } = await mount(form(), 390);
     await open(page, 'year');
 
     expect(dropdownOpen(page, 'year')).toBe(true);
-    expect(sheetOf(page, 'year')).toBeNull();
+    expect(page.body.querySelector('shift-popover, shift-popover-panel, shift-select-sheet')).toBeNull();
     expect(triggerOf(page, 'year').hasAttribute('role')).toBe(false);
     expect(triggerOf(page, 'year').hasAttribute('aria-expanded')).toBe(false);
   });

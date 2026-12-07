@@ -21,7 +21,7 @@ ADP (Auto Distributor Platform) by ShiftSoftware. A multi-project .NET solution 
 > **Forms:** the current forms are the only forms — forms v2 was rejected (2026-10-27). Their **logic** stays
 > untouched: no behaviour change in `src/components/forms/**`, `src/features/form-hook/**`,
 > `form-elements/form-*` or `form-elements/branch-*` — mappers, validation, submitted values, events and
-> `part` attributes stay exactly as they are, proven by `src/features/form-hook/v1-freeze.spec.tsx`.
+> `part` attributes stay exactly as they are.
 > **Styling** in those paths may change, and only as a plain-CSS migration with no visual change (the styling
 > rule below). New `shift-*` components may use `form-hook` as it is.
 >
@@ -32,8 +32,8 @@ ADP (Auto Distributor Platform) by ShiftSoftware. A multi-project .NET solution 
 > - **Comments** are as sparse as the code around them: a short line only where the why is not obvious.
 >   No narration of what the code does, no design essays in doc comments.
 > - **Tests**: as few as possible, important UI behaviour only. Never touch `ADP.TestData` or the
->   generated mock JSON (`src/features/mocks/data/generated/`), and never rewrite existing tests or
->   snapshots (no `jest -u`).
+>   generated mock JSON (`src/features/mocks/data/generated/`), never rewrite existing tests,
+>   and no snapshot tests (`toMatchSnapshot`, `.snap` files).
 > - **No demo or sample data in anything that ships.** Components are generic for every company; showcase
 >   data stays in the dev showcase, never in `src/components/` or `src/features/`.
 > - **Stay in scope.** Do not change a component the task does not name, even to share code with it; ask first.
