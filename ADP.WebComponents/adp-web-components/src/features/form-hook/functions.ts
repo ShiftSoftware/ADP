@@ -9,11 +9,27 @@ import { formatISO, parse } from 'date-fns';
 import { now } from '~lib/clock';
 import { adpFetch, afterFormCreated, afterFormReady, emitFormLoading, formErrorEmitter, formSubmittedEmitter, requestInfo } from '~features/host-bridge';
 
-export const resolveSubmitUrl = (structure: { data?: Record<string, any> } | undefined, isMobileFormProp: boolean | undefined): string => {
+type StructureData = { data?: Record<string, any> } | undefined;
+
+const isMobileMode = (structure: StructureData, isMobileFormProp: boolean | undefined): boolean => {
   const data = structure?.data ?? {};
   // @ts-ignore -- Object.hasOwn is ES2022; tsconfig targets es2021
-  const isMobileForm = Object.hasOwn(data, 'isMobileForm') ? !!data.isMobileForm : !!isMobileFormProp;
-  return (isMobileForm && data.requestAppUrl) || data.requestUrl;
+  return Object.hasOwn(data, 'isMobileForm') ? !!data.isMobileForm : !!isMobileFormProp;
+};
+
+export const resolveSubmitUrl = (structure: StructureData, isMobileFormProp: boolean | undefined): string => {
+  const data = structure?.data ?? {};
+  return (isMobileMode(structure, isMobileFormProp) && data.requestAppUrl) || data.requestUrl;
+};
+
+export const platformHeader = (structure: StructureData, isMobileFormProp: boolean | undefined, userAgent = navigator.userAgent): { Platform?: string } => {
+  if (!isMobileMode(structure, isMobileFormProp)) return {};
+  // Before Android, which most Huawei phones also name.
+  if (/huawei|harmony/i.test(userAgent)) return { Platform: 'Huawei' };
+  if (/android/i.test(userAgent)) return { Platform: 'Android' };
+  // An iPad's web view can call itself a Macintosh.
+  if (/iphone|ipad|macintosh/i.test(userAgent)) return { Platform: 'iOS' };
+  return {};
 };
 
 export const joinFields = (parts: string[], payload: Record<string, any>): string => {
@@ -254,6 +270,7 @@ export const onFormSubmit = async <T>({ context, formValues, middleware, afterSu
       'Content-Type': 'application/json',
       'Brand': context.structure?.data?.brandId,
       'Accept-Language': context.localeLanguage || 'en',
+      ...platformHeader(context.structure, context.isMobileForm),
     };
 
     if (context?.extraHeader) header = { ...header, ...context?.extraHeader };

@@ -1134,6 +1134,12 @@ export const wireFormat = {
       example: `{ "Accept-Language": "ar" }`,
     },
     {
+      name: 'Platform',
+      value: '`Android`, `iOS` or `Huawei`, read from the user agent',
+      when: 'Mobile mode only, when the user agent names one of them. A Huawei phone whose user agent does not say so counts as `Android`. `extraHeader` overrides it, except on `vehicle-quotation-form`, which ignores `extraHeader`. The endpoint has to allow this header in its CORS rules.',
+      example: `{ "Platform": "Android" }`,
+    },
+    {
       name: 'Recaptcha-Token',
       value: 'grecaptcha.execute(data.recaptchaKey, { action: "submit" })',
       when: 'Both modes, whenever `data.recaptchaKey` is set. Omit the key and this header never appears — which is what every example on this page does.',
