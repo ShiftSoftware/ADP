@@ -1,5 +1,5 @@
 import { forceUpdate } from '@stencil/core';
-import { AnyObjectSchema, SchemaDescription } from 'yup';
+import { AnyObjectSchema, SchemaDescription, mixed } from 'yup';
 
 import { LanguageKeys, SharedFormLocales } from '~features/multi-lingual';
 import { afterFormStepUpdate, scheduleValidityIfOptedIn } from '~features/host-bridge';
@@ -67,6 +67,26 @@ export class FormHook<T> {
         });
       }
     }
+
+    if (!this.schemaObject?.fields?.[formName] && this.isMarkedRequired(formName)) {
+      // The booking pickers render no named input, so their value is read from the element.
+      this.schemaObject = this.schemaObject.shape({
+        [formName]: mixed().test('required', `${formName}-require`, value => !!(value || formElement.getValue?.())),
+      });
+    }
+  };
+
+  // Reads the structure, not the element's isRequired prop: some mappers set that prop on fields the visitor cannot fill yet.
+  private isMarkedRequired = (name: string) => {
+    const node = { ...this.findNode(name, this.context.structure), ...this.context.fields?.[name] };
+
+    return !!(this.requiredContext[`${name}Required`] || node.isRequired);
+  };
+
+  private findNode = (name: string, node: any) => {
+    if (node?.name === name) return node;
+
+    return Array.isArray(node?.children) ? node.children.map(child => this.findNode(name, child)).find(Boolean) : undefined;
   };
 
   unsubscribe = (formName: string) => {
@@ -383,7 +403,7 @@ export class FormHook<T> {
 
     const validationDescription = resolvedSchema.describe().fields[name] as SchemaDescription;
 
-    let isRequired = false;
+    let isRequired = !!validationDescription?.tests?.some(test => test.name === 'required');
 
     if (validationDescription) {
       try {
@@ -391,7 +411,7 @@ export class FormHook<T> {
       } catch (error) {
         isRequired = true;
       }
-    } else isRequired = !!this.requiredContext[`${name}Required`];
+    }
 
     if (!this.subscribedFields[name])
       this.subscribedFields[name] = {

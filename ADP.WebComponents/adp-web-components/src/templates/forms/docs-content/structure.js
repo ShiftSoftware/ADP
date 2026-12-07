@@ -59,7 +59,7 @@ export const topLevel = [
   "requiredContext": { "name": true, "email": true, "message": true, "companyBranchId": true }
 }`,
     absent:
-      'Every base-schema field is optional. `.when` falls to its `otherwise` branch, which is `schema.optional()` for all of them. A field name that is not in the base schema (phone, file, bookingSlot, bookingDate, or any name you invented with `type`) ignores this key completely — see `requiredMechanics.exceptions`.',
+      'Every base-schema field is optional. `.when` falls to its `otherwise` branch, which is `schema.optional()` for all of them. `bookingSlot`, `bookingDate` and names you invented with `type` are optional too. `phone` and `file` ignore this key — see `requiredMechanics.exceptions`.',
   },
 
   {
@@ -952,9 +952,9 @@ export const requiredMechanics = {
       id: 'requiredContext',
       title: 'requiredContext — the one structure-level switch',
       detail:
-        'Every entry becomes a yup context variable with `Required` appended (`{"email": true}` → `$emailRequired`), and each base-schema field branches on its own variable through `.when("$<field>Required", { is: true, then: required, otherwise: optional })`. Read once, in the `FormHook` constructor. It works for exactly the fields that are IN the base schema: name, lastName, message, email, vin, vehicle, vacancyId, companyBranchId, cityId, date, year, time, ownVehicle, gender — plus generalTicketType on general-inquiry-form.',
+        'Every entry becomes a yup context variable with `Required` appended (`{"email": true}` → `$emailRequired`), and each base-schema field branches on its own variable through `.when("$<field>Required", { is: true, then: required, otherwise: optional })`. Read once, in the `FormHook` constructor. It works for the fields in the base schema: name, lastName, message, email, vin, vehicle, vacancyId, companyBranchId, cityId, date, year, time, ownVehicle, gender — plus generalTicketType on general-inquiry-form. It also works for `bookingSlot`, `bookingDate` and any name invented with `type`: `FormHook.subscribe` gives those a required rule when this key, or `isRequired: true` on the node, asks for one.',
       example: `{ "requiredContext": { "name": true, "email": true, "companyBranchId": true, "date": true, "time": true } }`,
-      appliesTo: 'base-schema field names only',
+      appliesTo: 'every field except phone, file and the value-driven vehicle fields',
     },
 
     {
@@ -1004,8 +1004,8 @@ export const requiredMechanics = {
       id: 'star-vs-enforcement',
       title: 'The star and the enforcement are computed separately',
       detail:
-        'The asterisk comes from `FormHook.getInputState`, which probes the resolved schema with `validateSyncAt(name, { [name]: undefined })` and sets `isRequired = true` if ANYTHING throws. Enforcement comes from the omit-and-validate pass at submit. A field that is not in the schema at all has no star unless `requiredContext` or an `isRequired` node prop asks for one, and nothing enforces it. The result is also CACHED on first call, so it never re-computes.',
-      example: `{ "name": "secondaryEmail", "type": "email", "localization": { "en": { "label": "Second email" } } }`,
+        'The asterisk comes from `FormHook.getInputState`, which probes the resolved schema with `validateSyncAt(name, { [name]: undefined })` and sets `isRequired = true` if ANYTHING throws. Enforcement comes from the omit-and-validate pass at submit. A field outside the base schema gets both the star and the enforcement when `requiredContext` or an `isRequired` node prop asks for them, and neither otherwise. On a base-schema select, `isRequired` shows the star only: use `requiredContext` there. The result is also CACHED on first call, so it never re-computes.',
+      example: `{ "name": "secondaryEmail", "type": "email", "isRequired": true, "localization": { "en": { "label": "Second email" } } }`,
       appliesTo: 'bookingSlot, bookingDate, and any field name invented via `type`',
     },
   ],
@@ -1022,9 +1022,8 @@ export const requiredMechanics = {
     {
       field: 'bookingSlot / bookingDate',
       behaviour:
-        'TRAP 6. Never enforced. Both pickers implement `FormElement` but define no `validate()` and no `partialValidation()`, so `form.subscribe` shapes nothing into the schema and the name is simply absent from it. `submitForm` has no field to check. An empty booking submits cleanly.',
-      escape:
-        '`{ "name": "bookingSlot", "isRequired": true }` shows the star and enforces nothing. Enforcing a booking has to happen server-side or in a `middleware`/`successCallback` on the host page.',
+        'TRAP 6. Optional by default. Marked required, an empty booking blocks the submit, including when the branch has no open slots. The chosen slot is still not sent with the form.',
+      escape: '`{ "name": "bookingSlot", "isRequired": true }` or `requiredContext.bookingSlot`. Send the value yourself from the `slotChange` event.',
     },
 
     {
@@ -1045,11 +1044,8 @@ export const requiredMechanics = {
     {
       field: 'any name invented with `type`',
       behaviour:
-        'The value is collected and sent — `getValues` reads the DOM, and yup preserves unknown keys through `validate` — but the name is in no schema, so nothing validates it and `getInputState` throws on the missing path, leaving a permanent asterisk beside a field that can be submitted empty.',
-      escape:
-        'Accept the star, and validate on the server — the value does arrive:\n' +
-        '{ "name": "secondaryEmail", "type": "email", "localization": { "en": { "label": "Second email", "placeholder": "you@example.invalid" } } }\n' +
-        'posts as { "secondaryEmail": "someone@example.invalid" }. Adding the name to the schema would mean editing `src/components/forms/defaults/validation.ts` and shipping a new package version; there is no host-side hook. Same story for a new field TYPE — see trap 7 under `nodeProps` → `type`.',
+        'Optional by default. Marked required, it blocks the submit while empty. That is the only check: the rules of the field it borrows its look from, such as the email format, stay with the original name.',
+      escape: `{ "name": "secondaryEmail", "type": "email", "isRequired": true, "localization": { "en": { "label": "Second email", "require": "Enter a second email" } } }`,
     },
 
     {
