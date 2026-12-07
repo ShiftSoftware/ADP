@@ -24,6 +24,8 @@ export const resolveSubmitUrl = (structure: StructureData, isMobileFormProp: boo
 
 export const platformHeader = (structure: StructureData, isMobileFormProp: boolean | undefined, userAgent = navigator.userAgent): { Platform?: string } => {
   if (!isMobileMode(structure, isMobileFormProp)) return {};
+  // Before Android, which most Huawei phones also name.
+  if (/huawei|harmony/i.test(userAgent)) return { Platform: 'Huawei' };
   if (/android/i.test(userAgent)) return { Platform: 'Android' };
   // An iPad's web view can call itself a Macintosh.
   if (/iphone|ipad|macintosh/i.test(userAgent)) return { Platform: 'iOS' };

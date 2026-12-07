@@ -1135,8 +1135,8 @@ export const wireFormat = {
     },
     {
       name: 'Platform',
-      value: '`Android` or `iOS`, read from the user agent',
-      when: 'Mobile mode only, when the user agent names one of them. `extraHeader` overrides it, except on `vehicle-quotation-form`, which ignores `extraHeader`. The endpoint has to allow this header in its CORS rules.',
+      value: '`Android`, `iOS` or `Huawei`, read from the user agent',
+      when: 'Mobile mode only, when the user agent names one of them. A Huawei phone whose user agent does not say so counts as `Android`. `extraHeader` overrides it, except on `vehicle-quotation-form`, which ignores `extraHeader`. The endpoint has to allow this header in its CORS rules.',
       example: `{ "Platform": "Android" }`,
     },
     {
