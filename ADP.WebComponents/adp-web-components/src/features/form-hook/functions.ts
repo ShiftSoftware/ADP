@@ -16,6 +16,15 @@ export const resolveSubmitUrl = (structure: { data?: Record<string, any> } | und
   return (isMobileForm && data.requestAppUrl) || data.requestUrl;
 };
 
+export const joinFields = (parts: string[], payload: Record<string, any>): string => {
+  const values = parts.map(part => (part in payload ? (payload[part] ?? '') : part));
+
+  return values.reduce((joined, value, index) => {
+    const isUnusedSeparator = !(parts[index] in payload) && ((index > 0 && !joined) || values[index + 1] === '');
+    return isUnusedSeparator ? joined : joined + value;
+  }, '');
+};
+
 export type FormLanguageChange = {
   form: FormHook<any>;
   locale: Record<string, any>;
@@ -213,13 +222,7 @@ export const onFormSubmit = async <T>({ context, formValues, middleware, afterSu
     if (hasAdditionalData) {
       Object.entries(context.structure?.data?.truncatedFields as Record<string, string | string[]>).forEach(([oldKey, truncateValue]) => {
         if (Array.isArray(truncateValue)) {
-          let constructNewValue: string = '';
-
-          truncateValue.forEach(key => {
-            constructNewValue += payload[key.toString()] || key.toString();
-          });
-
-          payload = { ...payload, [oldKey]: constructNewValue };
+          payload = { ...payload, [oldKey]: joinFields(truncateValue, payload) };
         } else if (typeof truncateValue === 'string' && truncateValue) {
           if (oldKey.startsWith('parse date: ')) {
             const tempKey = oldKey.replaceAll('parse date: ', '');
