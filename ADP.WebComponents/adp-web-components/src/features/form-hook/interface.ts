@@ -17,6 +17,7 @@ export type FormElementStructureComponents<T> = {
   staticValue?: any;
   isHidden?: boolean;
   isDisabled?: boolean;
+  isRequired?: boolean;
   appearance?: FormAppearance;
   colorScheme?: FormColorScheme;
   size?: FormSize;
@@ -54,6 +55,7 @@ export interface FormHookInterface<T> {
   today?: string;
   isLoading: boolean;
   extraHeader?: object;
+  fields?: Record<string, any>;
   errorMessage?: string;
   extraPayload?: object;
   isMobileForm?: boolean;

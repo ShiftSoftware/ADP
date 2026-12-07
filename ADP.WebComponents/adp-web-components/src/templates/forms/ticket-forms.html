@@ -150,16 +150,7 @@
       // control is worse than a sentence saying why there is no control.
       const LOCKED = {
         phone: 'Always required — it validates itself, outside requiredContext.',
-        bookingSlot: 'Always starred, never enforced, never sent — the form cannot read this field.',
-        bookingDate: 'Always starred, never enforced, never sent — the form cannot read this field.',
         file: 'Set by a `required` property on the node, not by requiredContext.',
-
-        // Named through `type`, so they are not in the base schema: requiredContext
-        // cannot reach them, and the star comes from a lookup that throws. Offering
-        // a toggle here would be the dead control this whole mechanism exists to avoid.
-        orderReference: 'Always starred, never enforced — a field named through `type` is not in the validation schema.',
-        plateNumber: 'Always starred, never enforced — a field named through `type` is not in the validation schema.',
-        licenceNumber: 'Always starred, never enforced — a field named through `type` is not in the validation schema.',
       };
 
       // vehicle-quotation-form does not share the others' validation set. In its own

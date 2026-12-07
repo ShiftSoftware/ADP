@@ -130,7 +130,7 @@ export class VehicleQuotationForm implements FormHookInterface<VehicleQuotation>
 
       if (this.isDev) requestEndpoint = requestEndpoint.replaceAll('production=true', 'production=false');
 
-      if (this.structure?.data?.extraPayload) payload = { ...payload, ...this.structure?.data?.extraPayload };
+      payload = { ...payload, ...this.structure?.data?.extraPayload, ...this.extraPayload };
 
       const response = await adpFetch(requestInfo('submit', this.el), requestEndpoint, {
         headers,

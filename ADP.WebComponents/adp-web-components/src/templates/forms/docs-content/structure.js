@@ -59,7 +59,7 @@ export const topLevel = [
   "requiredContext": { "name": true, "email": true, "message": true, "companyBranchId": true }
 }`,
     absent:
-      'Every base-schema field is optional. `.when` falls to its `otherwise` branch, which is `schema.optional()` for all of them. A field name that is not in the base schema (phone, file, bookingSlot, bookingDate, or any name you invented with `type`) ignores this key completely — see `requiredMechanics.exceptions`.',
+      'Every base-schema field is optional. `.when` falls to its `otherwise` branch, which is `schema.optional()` for all of them. `bookingSlot`, `bookingDate` and names you invented with `type` are optional too. `phone` and `file` ignore this key — see `requiredMechanics.exceptions`.',
   },
 
   {
@@ -385,7 +385,7 @@ export const nodeProps = [
 }`,
     absent: 'The mapper key is `name`.',
     warning:
-      'TRAP 7 (the useful half). A new field NAME is fine — the value is collected by `getValues` and reaches the wire. A new field TYPE is impossible: `getFormMappers()` is called once at module scope in each form component, stored in a `const`, and passed down as a prop the host cannot set. There is no registry, no `extraMappers` prop, no custom-element escape hatch. A name invented this way is also unvalidated and permanently starred — see `requiredMechanics.exceptions`. Note also that `type` is destructured out by `renderStructure` and never forwarded, so you cannot use it to set an `<input type>`; use `inputProps` for that.',
+      'TRAP 7 (the useful half). A new field NAME is fine — the value is collected by `getValues` and reaches the wire. A new field TYPE is impossible: `getFormMappers()` is called once at module scope in each form component, stored in a `const`, and passed down as a prop the host cannot set. There is no registry, no `extraMappers` prop, no custom-element escape hatch. A name invented this way is also unvalidated — see `requiredMechanics`. Note also that `type` is destructured out by `renderStructure` and never forwarded, so you cannot use it to set an `<input type>`; use `inputProps` for that.',
   },
 
   {
@@ -459,12 +459,11 @@ export const nodeProps = [
   {
     prop: 'isHidden',
     appliesTo: 'field nodes',
-    summary:
-      'Intended to mean "present but invisible". It half works. `FormHook.hasItemInStructure` treats an `isHidden` node as absent, and `submitForm` omits every schema field that `hasItemInStructure` cannot find — so the field is dropped from submit validation. Its VALUE is still collected and still sent, because yup keeps unknown keys.',
-    example: `{ "name": "companyBranchId", "isHidden": true, "staticValue": { "value": "12", "label": "Central branch" }, "branchApi": "https://example.invalid/api/branches" }`,
+    summary: 'Optional, false by default. Hides any field with `display: none`; its value is still collected and still sent. Usually paired with `staticValue` or `defaultValue`.',
+    example: `{ "name": "email", "isHidden": true, "staticValue": "person@example.invalid" }`,
     absent: 'The field renders and validates normally.',
     warning:
-      'TRAP 3, and the single most surprising thing in this format. `isHidden` is a declared prop on exactly ONE component: `form-select`. So on a select-backed field (vehicle, companyBranchId, vacancyId, cityId, time, year, ownVehicle, currentVehicleBrand, currentVehicleModel, conditionalCurrentVehicleBrand, conditionalCurrentVehicleModel, generalTicketType) it renders `display: none` around a `form-shadow-input` that carries the value — genuinely hidden, still submitted. On EVERY OTHER field — text inputs, textarea, phone, file, date/time pickers, VIN, the branch pickers — nothing reads the prop. The field stays fully visible and fully interactive; the only effect is that it stops being validated. It reaches the DOM as an inert `ishidden` attribute.',
+      'TRAP 3. Set in the structure, the field also leaves submit validation, so an empty or invalid value is sent as it is. Set through the host `fields` prop, the field is still validated, and an invalid value blocks the submit with an error nobody can see: hide a field from the host only when its value is valid.',
   },
 
   {
@@ -953,9 +952,9 @@ export const requiredMechanics = {
       id: 'requiredContext',
       title: 'requiredContext — the one structure-level switch',
       detail:
-        'Every entry becomes a yup context variable with `Required` appended (`{"email": true}` → `$emailRequired`), and each base-schema field branches on its own variable through `.when("$<field>Required", { is: true, then: required, otherwise: optional })`. Read once, in the `FormHook` constructor. It works for exactly the fields that are IN the base schema: name, lastName, message, email, vin, vehicle, vacancyId, companyBranchId, cityId, date, year, time, ownVehicle, gender — plus generalTicketType on general-inquiry-form.',
+        'Every entry becomes a yup context variable with `Required` appended (`{"email": true}` → `$emailRequired`), and each base-schema field branches on its own variable through `.when("$<field>Required", { is: true, then: required, otherwise: optional })`. Read once, in the `FormHook` constructor. It works for the fields in the base schema: name, lastName, message, email, vin, vehicle, vacancyId, companyBranchId, cityId, date, year, time, ownVehicle, gender — plus generalTicketType on general-inquiry-form. It also works for `bookingSlot`, `bookingDate` and any name invented with `type`: `FormHook.subscribe` gives those a required rule when this key, or `isRequired: true` on the node, asks for one.',
       example: `{ "requiredContext": { "name": true, "email": true, "companyBranchId": true, "date": true, "time": true } }`,
-      appliesTo: 'base-schema field names only',
+      appliesTo: 'every field except phone, file and the value-driven vehicle fields',
     },
 
     {
@@ -989,7 +988,7 @@ export const requiredMechanics = {
       detail:
         '`submitForm` builds `excludedFields` from every schema field that `hasItemInStructure` cannot find, and `hasItemInStructure` refuses to match a node carrying `isHidden`. The field is then `omit`ed from the schema for that submit. The VALUE still goes out, because yup keeps unknown keys.',
       example: `{ "name": "companyBranchId", "isHidden": true, "staticValue": { "value": "12", "label": "Central branch" }, "branchApi": "https://example.invalid/api/branches" }`,
-      appliesTo: 'any field — but see trap 3: only select-backed fields are actually hidden',
+      appliesTo: 'any field',
     },
 
     {
@@ -1005,8 +1004,8 @@ export const requiredMechanics = {
       id: 'star-vs-enforcement',
       title: 'The star and the enforcement are computed separately',
       detail:
-        'The asterisk comes from `FormHook.getInputState`, which probes the resolved schema with `validateSyncAt(name, { [name]: undefined })` and sets `isRequired = true` if ANYTHING throws. Enforcement comes from the omit-and-validate pass at submit. A field that is not in the schema at all makes `validateSyncAt` throw `The schema does not contain the path: <name>` — a permanent star that nothing enforces. The result is also CACHED on first call, so it never re-computes.',
-      example: `{ "name": "secondaryEmail", "type": "email", "localization": { "en": { "label": "Second email" } } }`,
+        'The asterisk comes from `FormHook.getInputState`, which probes the resolved schema with `validateSyncAt(name, { [name]: undefined })` and sets `isRequired = true` if ANYTHING throws. Enforcement comes from the omit-and-validate pass at submit. A field outside the base schema gets both the star and the enforcement when `requiredContext` or an `isRequired` node prop asks for them, and neither otherwise. On a base-schema select, `isRequired` shows the star only: use `requiredContext` there. The result is also CACHED on first call, so it never re-computes.',
+      example: `{ "name": "secondaryEmail", "type": "email", "isRequired": true, "localization": { "en": { "label": "Second email" } } }`,
       appliesTo: 'bookingSlot, bookingDate, and any field name invented via `type`',
     },
   ],
@@ -1017,15 +1016,14 @@ export const requiredMechanics = {
       behaviour:
         'TRAP 5. Effectively always required, and there is no structure key that changes it. `phone` is not in the base schema, so `requiredContext.phone` is inert. Its schema comes from the component: a `require` test that passes when neither `required` nor `externalRequired` is set, followed by a `format` test that calls `value.replace(…)` unconditionally. `getInputState` probes with `undefined`, the format test throws a TypeError, the bare `catch` sets `isRequired = true`, and that value is cached AND fed straight back into the component as `externalRequired` — which is what makes the require test start enforcing. It is a loop that closes on the first render.',
       escape:
-        'None that leaves the field usable. `{ "name": "phone", "required": false }` and `{ "requiredContext": { "phone": false } }` both do nothing. The nearest thing is `{ "name": "phone", "isHidden": true }`, which drops it from the submit-time schema — but on a phone field `isHidden` does not hide anything, so you get a visible, starred, live-erroring field that merely stops blocking submit. If a form genuinely needs an optional phone number, leave the node out.',
+        'None that leaves the field usable. `{ "name": "phone", "required": false }` and `{ "requiredContext": { "phone": false } }` both do nothing. If a form genuinely needs an optional phone number, leave the node out.',
     },
 
     {
       field: 'bookingSlot / bookingDate',
       behaviour:
-        'TRAP 6. Always starred, never enforced. Both pickers implement `FormElement` but define no `validate()` and no `partialValidation()`, so `form.subscribe` shapes nothing into the schema and the name is simply absent from it. `getInputState` then throws on the missing path and returns `isRequired: true` forever, while `submitForm` has no field to check. An empty booking submits cleanly.',
-      escape:
-        'There is no structure key for either half. `{ "name": "bookingSlot", "isRequired": false }` is a real prop on the picker, but the render reads `state?.isRequired || this.isRequired` and `state.isRequired` is already `true`, so it changes nothing. Enforcing a booking has to happen server-side or in a `middleware`/`successCallback` on the host page.',
+        'TRAP 6. Optional by default. Marked required, an empty booking blocks the submit, including when the branch has no open slots. The chosen slot is still not sent with the form.',
+      escape: '`{ "name": "bookingSlot", "isRequired": true }` or `requiredContext.bookingSlot`. Send the value yourself from the `slotChange` event.',
     },
 
     {
@@ -1046,11 +1044,8 @@ export const requiredMechanics = {
     {
       field: 'any name invented with `type`',
       behaviour:
-        'The value is collected and sent — `getValues` reads the DOM, and yup preserves unknown keys through `validate` — but the name is in no schema, so nothing validates it and `getInputState` throws on the missing path, leaving a permanent asterisk beside a field that can be submitted empty.',
-      escape:
-        'Accept the star, and validate on the server — the value does arrive:\n' +
-        '{ "name": "secondaryEmail", "type": "email", "localization": { "en": { "label": "Second email", "placeholder": "you@example.invalid" } } }\n' +
-        'posts as { "secondaryEmail": "someone@example.invalid" }. Adding the name to the schema would mean editing `src/components/forms/defaults/validation.ts` and shipping a new package version; there is no host-side hook. Same story for a new field TYPE — see trap 7 under `nodeProps` → `type`.',
+        'Optional by default. Marked required, it blocks the submit while empty. That is the only check: the rules of the field it borrows its look from, such as the email format, stay with the original name.',
+      escape: `{ "name": "secondaryEmail", "type": "email", "isRequired": true, "localization": { "en": { "label": "Second email", "require": "Enter a second email" } } }`,
     },
 
     {

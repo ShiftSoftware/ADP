@@ -67,13 +67,11 @@ export class SSCLookupForm implements FormHookInterface<any>, MultiLingual {
     await functionHooks.onFormSubmit<any>({
       context: this,
       formValues,
-      middleware(payload: any, header, url: string) {
-        return {
-          payload: {},
-          url: url.replace('${vin}', payload.vin?.toUpperCase()),
-          header: { ...header, 'Customer-Name': encodeURIComponent(payload.name), 'Customer-Phone': encodeURIComponent(payload.phone) },
-        };
-      },
+      middleware: (payload: any, header, url: string) => ({
+        payload: { ...this.structure?.data?.extraPayload, ...this.extraPayload },
+        url: url.replace('${vin}', payload.vin?.toUpperCase()),
+        header: { ...header, 'Customer-Name': encodeURIComponent(payload.name), 'Customer-Phone': encodeURIComponent(payload.phone) },
+      }),
     });
   }
   // #endregion

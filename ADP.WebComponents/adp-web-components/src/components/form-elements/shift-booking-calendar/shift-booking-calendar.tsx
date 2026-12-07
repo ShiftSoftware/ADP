@@ -772,12 +772,12 @@ export class ShiftBookingCalendar implements FormElement, BlazorInvokable {
     const locale = this.locale;
     const strings = this.strings;
     const state = this.form?.getInputState<FormInputMeta>(this.name);
-    const localised = this.form ? getInputLocalization(this, state?.meta, state?.errorMessage) : null;
+    const localised = this.form ? getInputLocalization(this, state?.meta, state?.errorMessage, strings.required) : null;
     const ownLabel = localised?.label && localised.label !== y.label(this.name) ? localised.label : '';
     const label = ownLabel || this.localization?.[this.language]?.label || this.label || strings.bookingCalendar;
     const isRequired = !!state?.isRequired || this.isRequired;
     const isError = !!state?.isError;
-    const errorText = localised?.errorTextMessage && localised.errorTextMessage !== y.require(this.name) ? localised.errorTextMessage : strings.required;
+    const errorText = localised?.errorTextMessage || strings.required;
     const disabled = this.isDisabled || !!state?.disabled;
     const ready = this.status === 'ready';
     const times = this.view === 'times';

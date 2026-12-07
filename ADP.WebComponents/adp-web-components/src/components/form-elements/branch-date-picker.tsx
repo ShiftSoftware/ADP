@@ -661,9 +661,7 @@ export class BranchDatePicker implements FormElement {
     this.selectedRaw = raw;
     this.isOpen = false;
 
-    // The form pulls values — it calls getValue() on every subscribed element at
-    // submit time — so there is nothing to push. This only fires the public
-    // event, which is what standalone hosts listen to.
+    this.form?.validateForm(this.name, this.getValue());
     this.slotChange.emit({ date: this.selectedDate, raw, value: this.toFormValue(raw) });
   };
 

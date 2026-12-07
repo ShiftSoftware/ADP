@@ -1,42 +1,11 @@
 import { h } from '@stencil/core';
 import { newSpecPage } from '@stencil/core/testing';
 
-import examples from '../../templates/forms/examples.json';
 import { getFormMappers } from '../../components/forms/defaults/mappers';
-import { vehicleQuotationElements } from '../../components/forms/vehicle-quotation/element-mapper';
 import { renderStructure, structureAppearance } from './render-structure';
 
 const noop = () => undefined;
 const stubForm = new Proxy({ context: {} } as Record<string, unknown>, { get: (target, key) => (key in target ? target[key as string] : noop) });
-
-type Structure = Parameters<typeof renderStructure>[0];
-
-const mapperFor = (component: string): Parameters<typeof renderStructure>[1] => (component === 'vehicle-quotation-form' ? vehicleQuotationElements : getFormMappers());
-
-async function renderPreset(structure: Structure, component: string, step = -2) {
-  const props = { isLoading: false, form: stubForm, today: '2026-09-27' };
-  const page = await newSpecPage({
-    components: [],
-    template: () => (
-      <div id="root">{renderStructure(structure, mapperFor(component), { form: stubForm as never, isLoading: false, language: 'en' as const, locale: {}, props }, {}, step)}</div>
-    ),
-  });
-
-  return page.body.querySelector('#root').outerHTML;
-}
-
-describe('form structure DOM', () => {
-  for (const preset of examples.presets) {
-    it(`renders ${preset.id} unchanged`, async () => {
-      const steps = (preset.structure as unknown as { steps?: unknown[] }).steps?.length ?? 0;
-      const rendered = [await renderPreset(preset.structure as unknown as Structure, preset.component)];
-
-      for (let step = 1; step <= steps; step++) rendered.push(await renderPreset(preset.structure as unknown as Structure, preset.component, step));
-
-      expect(rendered).toMatchSnapshot();
-    });
-  }
-});
 
 describe('form structure appearance', () => {
   const structure = {

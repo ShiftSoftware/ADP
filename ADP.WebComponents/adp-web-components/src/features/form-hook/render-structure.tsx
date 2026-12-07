@@ -21,7 +21,7 @@ export function renderStructure(
   if (typeof structure === 'string') {
     if (typeof structure === 'string' && structure && elementMapper[structure]) {
       generaProps.props['name'] = structure;
-      generaProps.props = { ...generaProps.props, ...(fields && fields[structure] ? fields[structure] : {}) };
+      generaProps.props = applyHidden({ ...generaProps.props, ...(fields && fields[structure] ? fields[structure] : {}) });
 
       return elementMapper[structure]({ ...generaProps, ...(fields && fields[structure] ? fields[structure] : {}) });
     }
@@ -42,7 +42,7 @@ export function renderStructure(
 
     const newProps = {
       ...generaProps,
-      props: {
+      props: applyHidden({
         today: generaProps.props.today,
         ...structureAppearance(generaProps.props),
         ...props,
@@ -52,7 +52,7 @@ export function renderStructure(
         form: generaProps.form,
         wrapperClass: props?.class,
         isLoading: generaProps.isLoading,
-      },
+      }),
     };
 
     if (((typeof name === 'string' && name) || (typeof type === 'string' && type)) && elementMapper[type || name]) return elementMapper[type || name](newProps);
@@ -60,6 +60,8 @@ export function renderStructure(
 
   return false;
 }
+
+const applyHidden = (props: Record<string, any>) => (props.isHidden ? { ...props, style: { ...props.style, display: 'none' } } : props);
 
 // Only keys the structure actually sets, so a structure without them renders the same DOM as before.
 export function structureAppearance(data?: Record<string, unknown>): Partial<Record<'appearance' | 'colorScheme' | 'size', string>> {
