@@ -46,6 +46,14 @@ public abstract class VehicleReport
     /// </summary>
     public abstract VehicleReport With(VehicleLookupRequestOptions request);
 
+    /// <summary>
+    /// The same report with another rule for vehicles without a vehicle entry (<see cref="ServesVehicleWithoutEntry"/>).
+    /// A host uses it to widen one report for itself, while the shared definition in <see cref="VehicleReports"/> stays as
+    /// it is for every other host. Null goes back to the entries only. <see cref="VehiclesWithoutEntry.AnyRow"/> lets the
+    /// evaluators decide for every vehicle the source has rows for.
+    /// </summary>
+    public abstract VehicleReport ServingVehiclesWithoutEntry(Func<CompanyDataAggregateModel, bool> rule);
+
     internal abstract Writer OpenWriter(string partialPath, string finalPath);
 
     internal abstract class Writer
@@ -83,6 +91,9 @@ public sealed class VehicleReport<TModel> : VehicleReport
     public override VehicleReport With(VehicleLookupRequestOptions request) =>
         new VehicleReport<TModel>(Name, RelativePath, request, Rows, ServesVehicleWithoutEntry);
 
+    public override VehicleReport ServingVehiclesWithoutEntry(Func<CompanyDataAggregateModel, bool> rule) =>
+        new VehicleReport<TModel>(Name, RelativePath, Request, Rows, rule);
+
     internal override Writer OpenWriter(string partialPath, string finalPath) => new TypedWriter(this, partialPath, finalPath);
 
     private sealed class TypedWriter : Writer
@@ -112,6 +123,17 @@ public sealed class VehicleReport<TModel> : VehicleReport
 
         public override Task CompleteAsync() => file.CompleteAsync();
     }
+}
+
+/// <summary>Rules a host passes to <see cref="VehicleReport.ServingVehiclesWithoutEntry"/>.</summary>
+public static class VehiclesWithoutEntry
+{
+    /// <summary>
+    /// Every vehicle the source has a row for, with or without a vehicle entry. No rule of its own: the evaluators
+    /// decide what the vehicle gets. A report that writes one row per item (the service items) writes nothing for a
+    /// vehicle that gets no item, so its file grows only by the items that exist; the cost is the extra evaluations.
+    /// </summary>
+    public static readonly Func<CompanyDataAggregateModel, bool> AnyRow = _ => true;
 }
 
 /// <summary>The vehicle reports as a report host publishes them: the file names, the layout and the rows are the host's.</summary>

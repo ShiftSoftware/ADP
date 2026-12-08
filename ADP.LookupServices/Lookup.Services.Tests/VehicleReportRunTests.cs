@@ -334,6 +334,111 @@ public sealed class VehicleReportRunTests : IDisposable
         ], read);
     }
 
+    /// <summary>
+    /// An inspection-activated voucher (inspection type 10, campaign 500). VIN 1 has an entry and an inspection,
+    /// VIN 7 an inspection and no entry (a non-official vehicle), VIN 8 only a labor line and no entry.
+    /// </summary>
+    private void AddInspectionVoucher()
+    {
+        using var connection = new DuckDBConnection($"Data Source={storePath}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = $$"""
+            CREATE TABLE data.ServingVehicleInspection (id VARCHAR, VIN VARCHAR, VehicleInspectionTypeID BIGINT, InspectionDate TIMESTAMP, IsDeleted BOOLEAN, "_Deleted" BOOLEAN);
+            INSERT INTO data.ServingVehicleInspection VALUES
+                ('i1', 'VIN00000000000001', 10, TIMESTAMP '2026-01-05', false, false),
+                ('i7', 'VIN00000000000007', 10, TIMESTAMP '2026-01-05', false, false);
+            INSERT INTO data.ServingOrderLaborLine VALUES ('l8', 'VIN00000000000008', 'OP8', 1, false);
+            ALTER TABLE data.ServingServiceItem ADD COLUMN IntegrationID VARCHAR;
+            ALTER TABLE data.ServingServiceItem ADD COLUMN CampaignID BIGINT;
+            ALTER TABLE data.ServingServiceItem ADD COLUMN CampaignStartDate TIMESTAMP;
+            ALTER TABLE data.ServingServiceItem ADD COLUMN CampaignEndDate TIMESTAMP;
+            ALTER TABLE data.ServingServiceItem ADD COLUMN VehicleInspectionTypeID BIGINT;
+            ALTER TABLE data.ServingServiceItem ADD COLUMN CampaignActivationTrigger INTEGER;
+            ALTER TABLE data.ServingServiceItem ADD COLUMN CampaignActivationType INTEGER;
+            ALTER TABLE data.ServingServiceItem ADD COLUMN ValidityMode INTEGER;
+            ALTER TABLE data.ServingServiceItem ADD COLUMN ActiveFor INTEGER;
+            ALTER TABLE data.ServingServiceItem ADD COLUMN ActiveForDurationType INTEGER;
+            INSERT INTO data.ServingServiceItem (id, IntegrationID, IsDeleted, "_Deleted", CampaignID, CampaignStartDate,
+                CampaignEndDate, VehicleInspectionTypeID, CampaignActivationTrigger, CampaignActivationType,
+                ValidityMode, ActiveFor, ActiveForDurationType) VALUES
+                ('voucher', 'voucher', false, false, 500, TIMESTAMP '2026-01-01', TIMESTAMP '2027-01-01', 10,
+                {{(int)Models.Enums.ClaimableItemCampaignActivationTrigger.VehicleInspection}},
+                {{(int)Models.Enums.ClaimableItemCampaignActivationTypes.FirstTriggerOnly}},
+                {{(int)Models.Enums.ClaimableItemValidityMode.RelativeToActivation}}, 1, {{(int)Models.Enums.DurationType.Months}});
+            """;
+        command.ExecuteNonQuery();
+    }
+
+    private Task<VehicleReportRun.Result> RunVoucherReports(IReadOnlyList<VehicleReport> reports) =>
+        VehicleReportRun.RunAsync(new VehicleReportRun.Options
+        {
+            Source = BulkLookupSource.HawtaStore(storePath, [AggregateFamilies.VehicleEntry, AggregateFamilies.OrderLaborLine, AggregateFamilies.VehicleInspection]),
+            Lookup = storage => new VehicleLookupService(storage, options: new LookupOptions { TimeProvider = new OrClock() }),
+            OutputDirectory = outputDirectory,
+            Reports = reports,
+            Degree = 2,
+            FlushEvery = 1,
+        });
+
+    private List<string> ServiceItemRows()
+    {
+        using var reader = new DuckDBConnection("Data Source=:memory:");
+        reader.Open();
+        using var query = reader.CreateCommand();
+        var file = Path.Combine(outputDirectory, "ServiceItem", "vehicle-service-items-report.parquet").Replace('\\', '/');
+        query.CommandText = $"SELECT VIN || ':' || ServiceItemId FROM read_parquet('{file}') ORDER BY VIN";
+        using var rows = query.ExecuteReader();
+        var read = new List<string>();
+        while (rows.Read())
+            read.Add(rows.GetString(0));
+        return read;
+    }
+
+    [Fact]
+    public async Task AServiceItemReportServingAnyRow_WritesTheItemsOfAVehicleWithoutAnEntry_AndNothingForOneWithoutItems()
+    {
+        AddInspectionVoucher();
+
+        var result = await RunVoucherReports(
+            [VehicleReports.ServiceItems.ServingVehiclesWithoutEntry(VehiclesWithoutEntry.AnyRow), VehicleReports.TopLevel]);
+
+        Assert.Equal(4, result.Vehicles);                           // the two entries and both vehicles without one
+        Assert.Empty(result.Failures);                              // VIN 8 was evaluated and got no item, not refused
+        Assert.Equal(2, result.ServedWithoutEntry);
+        Assert.Equal(0, result.SkippedWithoutEntry);
+        Assert.Equal(["VIN00000000000001:voucher", "VIN00000000000007:voucher"], ServiceItemRows());   // VIN 8 gets no item, so no row
+        Assert.Equal(2, RowsIn(Path.Combine(outputDirectory, "Vehicle", "vehicle-top-level-report.parquet")));   // the entries only
+    }
+
+    [Fact]
+    public async Task TheSharedServiceItemReport_StillServesTheEntriesOnly()
+    {
+        AddInspectionVoucher();
+
+        var result = await RunVoucherReports(VehicleReports.WithoutBrokerStock);
+
+        Assert.Equal(2, result.Vehicles);
+        Assert.Empty(result.Failures);
+        Assert.Equal(0, result.ServedWithoutEntry);
+        Assert.Equal(2, result.SkippedWithoutEntry);
+        Assert.Equal(["VIN00000000000001:voucher"], ServiceItemRows());
+        Assert.Null(VehicleReports.ServiceItems.ServesVehicleWithoutEntry);
+    }
+
+    [Fact]
+    public void ServingVehiclesWithoutEntry_KeepsTheReport_AndNullGoesBackToTheEntries()
+    {
+        var widened = VehicleReports.ServiceItems.ServingVehiclesWithoutEntry(VehiclesWithoutEntry.AnyRow);
+
+        Assert.Equal(VehicleReports.ServiceItems.Name, widened.Name);
+        Assert.Equal(VehicleReports.ServiceItems.RelativePath, widened.RelativePath);
+        Assert.Same(VehicleReports.ServiceItems.Request, widened.Request);
+        Assert.Same(VehiclesWithoutEntry.AnyRow, widened.ServesVehicleWithoutEntry);
+        Assert.Same(VehiclesWithoutEntry.AnyRow, widened.With(new DTOsAndModels.VehicleLookup.VehicleLookupRequestOptions()).ServesVehicleWithoutEntry);
+        Assert.Null(widened.ServingVehiclesWithoutEntry(null).ServesVehicleWithoutEntry);
+    }
+
     [Fact]
     public async Task ARefusedVehicle_WithinTheBound_IsLeftOutOfEveryFile_AndListed()
     {
