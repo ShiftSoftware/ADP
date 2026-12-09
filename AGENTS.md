@@ -199,13 +199,18 @@ screenshots. The shared primitives are in `src/components/style/lookup-motion.cs
 ### Code Generation Pipeline
 The `WebComponentModelGenerator` (C# console app) uses Roslyn to scan C# models with `[TypeScriptModel]` attribute and generates TypeScript types into `src/global/types/generated/`. Models with `[TypeScriptIgnore]` are excluded. This runs automatically post-build.
 
+**The backend and the web components change together.** When a change touches a `[TypeScriptModel]` model or a type
+it uses, build, commit the files the generator rewrites in `src/global/types/generated/` (never edit them by hand),
+then run `npm run typecheck` and `npm test` in the web components and fix them in the same change. The NuGet pipeline
+fails when the generated types are out of date or the web components' type check or tests fail.
+
 ## Versioning
 - .NET version: `ADPVersion` property in `GlobalSettings.props`
 - Web components version: `version` field in `package.json`
 - `GlobalSettings.props` also defines `ImportADPPackagesViaProjectReference=true` for local development
 
 ## CI/CD
-- **NuGet pipeline** (`azure-pipeline.yml`): Triggered by `release-nuget-*` tags. Builds, runs BDD tests, packs and publishes NuGet packages.
+- **NuGet pipeline** (`azure-pipeline.yml`): Triggered by `release-nuget-*` tags. Builds, checks the generated web component types are committed, runs the web components' type check and spec tests, runs BDD tests, packs and publishes NuGet packages.
 - **Web components pipeline** (`ADP.WebComponents/adp-web-components/azure-pipelines.yml`): Triggered by `release-web-components-*` tags. Publishes to NPM, then waits for registry propagation and runs `npm run purge` to flush the `@latest` jsDelivr URLs. The purge step is `continueOnError` — the publish is already irreversible by then, so a CDN hiccup warns instead of failing the release.
 - **Docs pipeline** (`.github/workflows/docs-gh-pages.yml`): Triggered by `release-docs-*` tags. Deploys mkdocs to GitHub Pages at `https://adp-docs.shift.software` — the custom domain comes from `ADP.Docs/Docs/docs/CNAME`, which every deploy copies over (GitHub's own Pages setting is overwritten by it).
 - **Website pipeline** (`ADP.WebComponents/adp-web-components/azure-pipelines-website.yml`): Triggered by `release-website-*` tags. Builds the integration site against the `package.json` version and deploys it to Cloudflare at `https://adp.shift.software` — see below.
