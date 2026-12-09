@@ -19,6 +19,10 @@ public class VehicleServiceHistoryDTO
     /// <summary>The date the service was performed.</summary>
     [JsonCustomDateTime("yyyy-MM-dd")]
     public DateTime? ServiceDate { get; set; }
+    /// <summary>When the order was opened: the earliest <c>LoadDate</c> of its lines.</summary>
+    public DateTime? OrderOpenDate { get; set; }
+    /// <summary>When the order was closed: the latest <c>PostDate</c> of its lines.</summary>
+    public DateTime? OrderCloseDate { get; set; }
     /// <summary>The vehicle's odometer reading at the time of service.</summary>
     public int? Mileage { get; set; }
     /// <summary>The localized name of the company that performed the service.</summary>

@@ -16,6 +16,8 @@
   "qty": "ژمارە",
   "partDescription": "وەسفی پارچە",
   "jobNumber": "ژمارەی کار",
+  "orderOpenDate": "بەرواری کردنەوە",
+  "orderCloseDate": "بەرواری داخستن",
   "accountNumber": "ژمارەی هەژمار",
   "parentInvoiceNumber": "ژمارەی فاتورەی سەرەکی",
   "noLaborLines": "هیچ هێڵێکی کار لەم سەردانەدا نییە",

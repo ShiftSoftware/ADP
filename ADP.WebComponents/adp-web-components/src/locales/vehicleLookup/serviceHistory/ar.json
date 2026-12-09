@@ -16,6 +16,8 @@
   "qty": "الكمية",
   "partDescription": "وصف القطعة",
   "jobNumber": "رقم أمر العمل",
+  "orderOpenDate": "تاريخ الفتح",
+  "orderCloseDate": "تاريخ الإغلاق",
   "accountNumber": "رقم الحساب",
   "parentInvoiceNumber": "رقم الفاتورة الأصلية",
   "noLaborLines": "لا توجد بنود عمالة في هذه الزيارة",

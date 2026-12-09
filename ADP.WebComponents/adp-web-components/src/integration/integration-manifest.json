@@ -270,7 +270,9 @@
       "api": {
         "props": [
           { "name": "baseUrl", "attribute": "base-url", "type": "string", "default": null, "mutable": false, "required": false },
+          { "name": "columns", "attribute": "columns", "type": "string", "default": null, "mutable": false, "required": false },
           { "name": "coreOnly", "attribute": "core-only", "type": "boolean", "default": null, "mutable": false, "required": false },
+          { "name": "dateFormat", "attribute": "date-format", "type": "string", "default": null, "mutable": false, "required": false },
           { "name": "disableVinValidation", "attribute": "disable-vin-validation", "type": "boolean", "default": null, "mutable": false, "required": false },
           {
             "name": "errorCallback",

@@ -18,6 +18,8 @@ const ServiceHistorySchema = yupTypeMapper([
   'qty',
   'partDescription',
   'jobNumber',
+  'orderOpenDate',
+  'orderCloseDate',
   'accountNumber',
   'parentInvoiceNumber',
   'noLaborLines',

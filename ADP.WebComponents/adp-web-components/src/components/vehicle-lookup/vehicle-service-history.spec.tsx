@@ -7,7 +7,16 @@ import { VehicleLookupDTO } from '~types/generated/vehicle-lookup/vehicle-lookup
 import { VehicleServiceHistoryDTO } from '~types/generated/vehicle-lookup/vehicle-service-history-dto';
 
 import { VehicleServiceHistory } from './vehicle-service-history';
-import { PAGE_SIZE_STORAGE_KEY, PanelState, listed, panelBody, panelPlaceholder, panelVerdict, serviceHistoryColumns } from './components/VehicleServiceHistoryPanel';
+import {
+  PAGE_SIZE_STORAGE_KEY,
+  PanelState,
+  formatVisitDate,
+  listed,
+  panelBody,
+  panelPlaceholder,
+  panelVerdict,
+  serviceHistoryColumns,
+} from './components/VehicleServiceHistoryPanel';
 import serviceHistorySchema from '~locales/vehicleLookup/serviceHistory/type';
 
 import englishShared from '../../locales/en.json';
@@ -141,5 +150,19 @@ describe('vehicle-service-history — behaves like the live sites', () => {
     expect(PAGE_SIZE_STORAGE_KEY).toBe('shift-components:vehicle-service-history:page-size:v2');
     expect(rowCount(page)).toBe(5);
     expect(pagerOpen(page)).toBe('true');
+  });
+});
+
+describe('vehicle-service-history — columns chosen by the host', () => {
+  it('shows the listed columns in their order, with dates in the host format', () => {
+    const columns = serviceHistoryColumns(serviceHistorySchema.getDefault(), 'jobNumber, orderOpenDate,orderCloseDate,unknown,jobNumber', 'dd.MM.yyyy HH:mm');
+    const row = { ...visit, jobNumber: 'RO-7', orderOpenDate: '2026-11-20T17:16:21', orderCloseDate: '2026-12-01' } as VehicleServiceHistoryDTO;
+
+    expect(columns.map(column => column.field)).toEqual(['jobNumber', 'orderOpenDate', 'orderCloseDate']);
+    expect(columns.map(column => column.value(row))).toEqual(['RO-7', '20.11.2026 17:16', '01.12.2026']);
+    expect(columns.find(column => column.identity)?.field).toBe('orderOpenDate');
+    expect(formatVisitDate('2025-03-14T08:05:00')).toBe('2025-03-14');
+    expect(formatVisitDate('2025-03-14T08:05:00', null)).toBe('2025-03-14');
+    expect(formatVisitDate('2024-12-06T00:00:00', 'dd.MM.yyyy HH:mm')).toBe('06.12.2024');
   });
 });

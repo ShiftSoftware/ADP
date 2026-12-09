@@ -95,6 +95,8 @@ public class VehicleServiceHistoryEvaluator
                 CompanyName = null,
                 BranchName = null,
                 ServiceDate = invoice.ServiceDate,
+                OrderOpenDate = MinDate(invoice.LaborLines?.Min(x => x.LoadDate), invoice.PartLines?.Min(x => x.LoadDate)),
+                OrderCloseDate = MaxDate(invoice.LaborLines?.Max(x => x.PostDate), invoice.PartLines?.Max(x => x.PostDate)),
                 Mileage = invoice.LaborLines?.Max(x => x.Odometer),
                 ServiceType = invoice.LaborLines.Where(x => x.JobDescription is not null)?.FirstOrDefault()?.JobDescription,
                 LaborLines = invoice.LaborLines?.Select(l => new VehicleLaborDTO
@@ -138,6 +140,10 @@ public class VehicleServiceHistoryEvaluator
 
         return laborDate ?? partDate;
     }
+
+    private static DateTime? MinDate(DateTime? a, DateTime? b) => a.HasValue && b.HasValue ? (a < b ? a : b) : a ?? b;
+
+    private static DateTime? MaxDate(DateTime? a, DateTime? b) => a.HasValue && b.HasValue ? (a > b ? a : b) : a ?? b;
 
     public class VehicleServiceHistoryInvoice
     {

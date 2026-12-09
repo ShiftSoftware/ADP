@@ -260,6 +260,16 @@ export class VehicleServiceHistory implements MultiLingual, VehicleInfoLayoutInt
 
   // #endregion
 
+  // #region Columns
+
+  /** Comma-separated column keys in display order, e.g. `branchName,jobNumber,orderOpenDate,orderCloseDate`. Empty means the default columns. */
+  @Prop() columns: string = '';
+
+  /** How dates are written, with `yyyy`, `MM`, `dd`, `HH` and `mm`, e.g. `dd.MM.yyyy HH:mm`. Empty means `yyyy-MM-dd`. */
+  @Prop() dateFormat: string = '';
+
+  // #endregion
+
   // #region Pages
 
   @Prop() pagination: boolean = false;
@@ -544,6 +554,8 @@ export class VehicleServiceHistory implements MultiLingual, VehicleInfoLayoutInt
             pageSize={this.pageSize}
             onPage={this.onPage}
             onPageSize={this.onPageSize}
+            columns={this.columns}
+            dateFormat={this.dateFormat}
           />
         </VehicleInfoLayout>
       </Host>

@@ -49,19 +49,62 @@ const MILEAGE_FORMAT = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0
 /** ISO `yyyy-MM-dd`, as the DTO sends it, tolerant of a full timestamp. */
 export const visitDate = (visit: VehicleServiceHistoryDTO): string | null => visit.serviceDate?.slice(0, 10) ?? null;
 
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?/;
+
+/**
+ * A date as the host's `date-format` asks, with the tokens `yyyy`, `MM`, `dd`, `HH` and `mm`; the
+ * default is `yyyy-MM-dd`. The time is shown as sent, never moved to another time zone. A value
+ * with no time, or exactly midnight (how day-only sources store a date), drops the time tokens.
+ */
+export const formatVisitDate = (value: string | null | undefined, format?: string | null): string | null => {
+  const match = ISO_DATE.exec(value ?? '');
+  if (!match) return null;
+
+  const [, yyyy, MM, dd, HH, mm, ss, fraction] = match;
+  const dayOnly = HH === undefined || (HH === '00' && mm === '00' && !Number(ss ?? 0) && !Number(fraction ?? 0));
+  let pattern = (typeof format === 'string' ? format.trim() : '') || 'yyyy-MM-dd';
+  if (dayOnly) pattern = pattern.replace(/[\s:T]*(HH|mm)/g, '');
+
+  const parts: Record<string, string> = { yyyy, MM, dd, HH, mm };
+  return pattern.replace(/yyyy|MM|dd|HH|mm/g, token => parts[token]);
+};
+
 /** The odometer, grouped. 0 is a reading; only a missing one is blank. */
 export const visitMileage = (visit: VehicleServiceHistoryDTO): string | null =>
   typeof visit.mileage === 'number' && Number.isFinite(visit.mileage) ? MILEAGE_FORMAT.format(visit.mileage) : null;
 
 // Matches the live sites; a client asked for this order.
-export const serviceHistoryColumns = (locale: ServiceHistoryLocale): LookupColumn<VehicleServiceHistoryDTO>[] => [
-  { field: 'branchName', label: locale.branch, kind: 'text', value: visit => visit.branchName },
-  { field: 'companyName', label: locale.dealer, kind: 'text', value: visit => visit.companyName },
-  { field: 'invoiceNumber', label: locale.invoiceNumber, kind: 'code', value: visit => visit.invoiceNumber },
-  { field: 'serviceDate', label: locale.date, kind: 'date', identity: true, value: visitDate },
-  { field: 'serviceType', label: locale.serviceType, kind: 'text', grow: true, value: visit => visit.serviceType },
-  { field: 'mileage', label: locale.odometer, kind: 'number', value: visitMileage },
-];
+export const DEFAULT_COLUMNS = ['branchName', 'companyName', 'invoiceNumber', 'serviceDate', 'serviceType', 'mileage'];
+
+/** Every column a host may name in `columns`, by its key. */
+const columnCatalog = (locale: ServiceHistoryLocale, dateFormat: string): Record<string, LookupColumn<VehicleServiceHistoryDTO>> => ({
+  branchName: { field: 'branchName', label: locale.branch, kind: 'text', value: visit => visit.branchName },
+  companyName: { field: 'companyName', label: locale.dealer, kind: 'text', value: visit => visit.companyName },
+  invoiceNumber: { field: 'invoiceNumber', label: locale.invoiceNumber, kind: 'code', value: visit => visit.invoiceNumber },
+  jobNumber: { field: 'jobNumber', label: locale.jobNumber, kind: 'code', value: visit => visit.jobNumber },
+  serviceDate: { field: 'serviceDate', label: locale.date, kind: 'date', value: visit => formatVisitDate(visit.serviceDate, dateFormat) },
+  orderOpenDate: { field: 'orderOpenDate', label: locale.orderOpenDate, kind: 'date', value: visit => formatVisitDate(visit.orderOpenDate, dateFormat) },
+  orderCloseDate: { field: 'orderCloseDate', label: locale.orderCloseDate, kind: 'date', value: visit => formatVisitDate(visit.orderCloseDate, dateFormat) },
+  serviceType: { field: 'serviceType', label: locale.serviceType, kind: 'text', grow: true, value: visit => visit.serviceType },
+  mileage: { field: 'mileage', label: locale.odometer, kind: 'number', value: visitMileage },
+});
+
+/** The host's comma-separated `columns`, unknown and repeated keys dropped; an empty list means the default. */
+export const parseColumns = (columns: string | null | undefined, known: string[]): string[] => {
+  const keys = (typeof columns === 'string' ? columns : '')
+    .split(',')
+    .map(key => key.trim())
+    .filter((key, index, all) => known.includes(key) && all.indexOf(key) === index);
+  return keys.length > 0 ? keys : DEFAULT_COLUMNS;
+};
+
+/** The columns in the host's order. The first date column names the row. */
+export const serviceHistoryColumns = (locale: ServiceHistoryLocale, columns: string = '', dateFormat: string = ''): LookupColumn<VehicleServiceHistoryDTO>[] => {
+  const catalog = columnCatalog(locale, dateFormat);
+  const list = parseColumns(columns, Object.keys(catalog)).map(key => catalog[key]);
+  const identity = list.find(column => column.kind === 'date');
+  return list.map(column => (column === identity ? { ...column, identity: true } : column));
+};
 
 // ---------------------------------------------------------------------------------------------
 // The derivations (design language § 20)
@@ -131,8 +174,10 @@ export const countText = (count: number, locale: ServiceHistoryLocale, language:
 };
 
 /** The drawer toggle's name, which says which visit it opens: by its date, or "this visit" when it has none. */
-export const toggleLabel = (visit: VehicleServiceHistoryDTO, open: boolean, locale: ServiceHistoryLocale): string => {
-  const date = visitDate(visit);
+export const toggleLabel = (visit: VehicleServiceHistoryDTO, open: boolean, locale: ServiceHistoryLocale, dateColumn?: LookupColumn<VehicleServiceHistoryDTO> | null): string => {
+  // null: the host listed no date column, so the toggle names no date.
+  const value = dateColumn === undefined ? visitDate(visit) : dateColumn?.value(visit);
+  const date = value === null || value === undefined || value === '' ? null : String(value);
   if (date === null) return open ? locale.hideDetailsUndated : locale.showDetailsUndated;
   return (open ? locale.hideDetails : locale.showDetails).replace('{date}', date);
 };
@@ -206,6 +251,9 @@ type Props = {
   pageSize: PageSize;
   onPage: (page: number) => void;
   onPageSize: (size: PageSize) => void;
+  /** The host's `columns` and `date-format` (the owner's props). */
+  columns: string;
+  dateFormat: string;
 };
 
 export const VehicleServiceHistoryPanel: FunctionalComponent<Props> = ({
@@ -226,7 +274,11 @@ export const VehicleServiceHistoryPanel: FunctionalComponent<Props> = ({
   pageSize,
   onPage,
   onPageSize,
+  columns,
+  dateFormat,
 }) => {
+  const shownColumns = serviceHistoryColumns(locale, columns, dateFormat);
+  const dateColumn = shownColumns.find(column => column.identity) ?? null;
   const body = panelBody(state);
   const lead = panelLead();
   const open = bodyOpen(state, leaving);
@@ -254,7 +306,7 @@ export const VehicleServiceHistoryPanel: FunctionalComponent<Props> = ({
         <div class="lookup-slide">
           <div id="service-history-list">
             <LookupTable
-              columns={serviceHistoryColumns(locale)}
+              columns={shownColumns}
               rows={slotRows}
               slots={slots}
               // Keyed by slot, not by visit: a slot is a place on the card that stays while its values change.
@@ -271,7 +323,7 @@ export const VehicleServiceHistoryPanel: FunctionalComponent<Props> = ({
                 retainedKey,
                 render: visit => <ServiceHistoryDrawer visit={visit} locale={locale} />,
                 label: locale.visitDetails,
-                toggleLabel: (visit, open) => toggleLabel(visit, open, locale),
+                toggleLabel: (visit, open) => toggleLabel(visit, open, locale, dateColumn),
                 onToggle: onToggleDrawer,
               }}
             />

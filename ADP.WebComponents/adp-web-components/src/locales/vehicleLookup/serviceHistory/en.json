@@ -16,6 +16,8 @@
   "qty": "Quantity",
   "partDescription": "Part Description",
   "jobNumber": "Job No.",
+  "orderOpenDate": "Opened",
+  "orderCloseDate": "Closed",
   "accountNumber": "Account No.",
   "parentInvoiceNumber": "Parent Invoice No.",
   "noLaborLines": "No labor lines on this visit",

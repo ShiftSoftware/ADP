@@ -16,6 +16,8 @@
   "qty": "Кол-во",
   "partDescription": "Описание детали",
   "jobNumber": "Номер заказ-наряда",
+  "orderOpenDate": "Открыт",
+  "orderCloseDate": "Закрыт",
   "accountNumber": "Номер счёта клиента",
   "parentInvoiceNumber": "Номер основного счёта",
   "noLaborLines": "В этом визите нет работ",
