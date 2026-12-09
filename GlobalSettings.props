@@ -2,7 +2,7 @@
 	<PropertyGroup>
 		<DefineConstants>adpDevelopmentMode;anotherSampleVariable</DefineConstants>
 		<ImportADPPackagesViaProjectReference>true</ImportADPPackagesViaProjectReference>
-		<ADPVersion>1.16.42</ADPVersion>
+		<ADPVersion>1.16.43</ADPVersion>
 		<!-- The one DuckDB.NET version of every project that uses DuckDB (Hawta, Rastgo, SyncAgent,
 		     Lookup.Services.DuckDB). A process loads one native DuckDB, so they must not drift apart.
 		     Build against another version with -p:DuckDBNetVersion=<version>. -->
