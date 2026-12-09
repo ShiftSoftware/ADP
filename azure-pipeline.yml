@@ -35,6 +35,24 @@ steps:
  - script: dotnet build --configuration Release
    displayName: 'Build All Projects'
 
+ - script: |
+    changed=$(git status --porcelain -- ADP.WebComponents/adp-web-components/src/global/types/generated)
+    if [ -n "$changed" ]; then
+      echo "##vso[task.logissue type=error]The generated web component types are out of date. Build, then commit src/global/types/generated."
+      echo "$changed"
+      exit 1
+    fi
+   displayName: 'Check the generated web component types'
+
+ - task: UseNode@1
+   inputs:
+     version: '22.x'
+   displayName: 'Set up Node.js'
+
+ - script: npm install --ignore-scripts && npm run typecheck && npm test
+   workingDirectory: ADP.WebComponents/adp-web-components
+   displayName: 'test ADP web components'
+
 # The DuckDB sync destination and CSV diff queue are exercised against a real DuckDB here. A release
 # that regresses them (a torn row, a table left behind its model, a failed batch reported as success)
 # reaches every sync agent that consumes the package, so nothing is packed until they pass.
