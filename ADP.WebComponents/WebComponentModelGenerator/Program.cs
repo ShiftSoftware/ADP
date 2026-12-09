@@ -5,7 +5,9 @@ using ShiftSoftware.ADP.Models;
 using System.Text;
 
 var baseDir = AppContext.BaseDirectory;
-var modelFiles = Directory.GetFiles(Path.Combine(Path.GetFullPath(Path.Combine(baseDir, "../../../../../ADP.LookupServices/Lookup.Services"))), "*.cs", SearchOption.AllDirectories);
+var lookupServicesFolder = Path.GetFullPath(Path.Combine(baseDir, "../../../../../ADP.LookupServices/Lookup.Services"));
+var modelsFolder = Path.Combine(lookupServicesFolder, "DTOsAndModels");
+var modelFiles = Directory.GetFiles(lookupServicesFolder, "*.cs", SearchOption.AllDirectories);
 
 // Parse ALL files first
 var syntaxTreeWithPaths = modelFiles
@@ -21,12 +23,12 @@ var compilation = CSharpCompilation.Create("Temp")
         MetadataReference.CreateFromFile(typeof(Guid).Assembly.Location)
     );
 
-var generatedTypesFolderPath = "../../../../adp-web-components/src/global/types/generated";
+var generatedTypesFolderPath = Path.GetFullPath(Path.Combine(baseDir, "../../../../adp-web-components/src/global/types/generated"));
 
 if (Directory.Exists(generatedTypesFolderPath))
     Directory.Delete(generatedTypesFolderPath, true);
 
-Directory.CreateDirectory(generatedTypesFolderPath!);
+Directory.CreateDirectory(generatedTypesFolderPath);
 
 foreach (var (file, tree) in syntaxTreeWithPaths)
 {
@@ -34,7 +36,7 @@ foreach (var (file, tree) in syntaxTreeWithPaths)
 
     var root = tree.GetCompilationUnitRoot();
 
-    var destinationPath = file.Contains("Lookup.Services\\DTOsAndModel") ? file.Substring(file.IndexOf(@"\Lookup.Services\DTOsAndModel") + @"\Lookup.Services\DTOsAndModel".Length + 1) : ""; // Handle Later
+    var destinationPath = Path.GetRelativePath(modelsFolder, file);
 
     var sb = new StringBuilder();
 
@@ -90,13 +92,13 @@ foreach (var (file, tree) in syntaxTreeWithPaths)
         sb.Append(typeLines.ToString());
         sb.Append("};");
 
-        destinationPath = string.Join('\\',
+        destinationPath = string.Join(Path.DirectorySeparatorChar,
             destinationPath
-            .Split('\\')
+            .Split(Path.DirectorySeparatorChar)
             .Select(x => ToKebabCase(x))
         );
 
-        destinationPath = Path.GetFullPath(Path.Combine(baseDir, $"{generatedTypesFolderPath}/{destinationPath}"));
+        destinationPath = Path.Combine(generatedTypesFolderPath, destinationPath);
 
         destinationPath = Path.ChangeExtension(destinationPath, ".ts");
 
