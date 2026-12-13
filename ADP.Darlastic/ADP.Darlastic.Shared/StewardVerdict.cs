@@ -47,6 +47,20 @@ public static class StewardVerdict
     /// </summary>
     public const string Override = "override";
 
+    /// <summary>
+    /// "These customers are one person": one row per person of a group decision, with two or more customers. The
+    /// row names its batch and person (<c>BatchID</c>, <c>Person</c>); the person's records are in
+    /// <c>StewardDecisionRecord</c>. Every resolve joins all of those records into one customer.
+    /// </summary>
+    public const string SameSet = "same-set";
+
+    /// <summary>
+    /// "The people of this decision are all different": one row per group decision with two or more people. No
+    /// record of one person may end up in one customer with a record of another person of the same batch, through
+    /// any chain of records, and no queued pair between them is asked again.
+    /// </summary>
+    public const string SeparateSet = "separate-set";
+
     /// <summary>Verdicts that write an Active <c>StewardDecision</c> the engine replays.</summary>
     public static bool IsConstraint(string kind) => kind is Merge or Separate;
 
@@ -71,4 +85,11 @@ public static class GoldenAttribute
     public static readonly IReadOnlyList<string> All = [FullName, Phone, City, NationalId, Email];
 
     public static bool IsKnown(string? type) => type is FullName or Phone or City or NationalId or Email;
+}
+
+/// <summary>Where a steward decision was made (<c>StewardDecision.Origin</c>).</summary>
+public static class StewardDecisionOrigin
+{
+    /// <summary>The review group page of the steward queue.</summary>
+    public const string Queue = "queue";
 }

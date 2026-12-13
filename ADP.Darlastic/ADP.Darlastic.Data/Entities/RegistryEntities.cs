@@ -83,6 +83,36 @@ public class StewardDecision
     public string? Value { get; set; }
     public bool Active { get; set; }
     public string? Payload { get; set; }
+
+    /// <summary>The steward action that wrote this row: the <see cref="AuditEntry.AuditID"/> of its audit row. Rows of
+    /// one action are undone together. Null on the older pair verdicts.</summary>
+    public long? BatchID { get; set; }
+
+    /// <summary>The person of the batch this row is about (1, 2, ...), for <c>same-set</c> and person-anchored
+    /// <c>override</c> rows.</summary>
+    public short? Person { get; set; }
+
+    /// <summary>Where the decision was made (<c>StewardDecisionOrigin</c>).</summary>
+    public string? Origin { get; set; }
+
+    /// <summary>The state of the review group the steward saw when deciding.</summary>
+    public string? GroupHash { get; set; }
+}
+
+/// <summary>
+/// The records of one person of a steward group decision, as they were when the steward decided: every live record of
+/// the customers the steward put into that person. A decision about people is kept as these sets, not as one record
+/// per customer, so it still holds when one record is deleted at its source or moves to another customer.
+/// </summary>
+public class StewardDecisionRecord
+{
+    public long BatchID { get; set; }
+    public short Person { get; set; }
+    public string SourceSystem { get; set; } = default!;
+    public string SourceRecordId { get; set; } = default!;
+
+    /// <summary>The customer the record belonged to when the steward decided.</summary>
+    public long? IdentityIDBefore { get; set; }
 }
 
 /// <summary>

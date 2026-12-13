@@ -99,7 +99,7 @@ public static partial class Registry
     private static readonly string[] RequiredTables =
     [
         "Identity", "IdentityRedirect", "SourceProfile", "ProjectionState",
-        "AuditEntry", "StewardDecision", "StewardQueue", "StewardRecord",
+        "AuditEntry", "StewardDecision", "StewardDecisionRecord", "StewardQueue", "StewardRecord",
         "ResolveRun", "TenantMarker",
         "IdentityEdge", "CaseCatalog", "CaseCategoryCount",
         "ReviewFlag", "LabelAudit", "IdentitySummary",
@@ -516,7 +516,26 @@ public static partial class Registry
                 $"DARLASTIC_SCHEMA_MANAGED=1 says the host owns the [Darlastic] schema, but {missing.Length} " +
                 $"table(s) are missing: {string.Join(", ", missing)}. Apply the host's migrations before resolving " +
                 "(or unset DARLASTIC_SCHEMA_MANAGED to let the engine bootstrap its own schema for local dev).");
+
+        var missingColumns = RequiredColumns
+            .Where(c => Scalar(conn, $"SELECT COL_LENGTH('Darlastic.{c.Table}', '{c.Column}')") is null or DBNull)
+            .Select(c => $"{c.Table}.{c.Column}")
+            .ToArray();
+        if (missingColumns.Length > 0)
+            throw new InvalidOperationException(
+                $"DARLASTIC_SCHEMA_MANAGED=1 says the host owns the [Darlastic] schema, but {missingColumns.Length} " +
+                $"column(s) are missing: {string.Join(", ", missingColumns)}. Apply the host's migrations before resolving.");
     }
+
+    /// <summary>Columns added to existing tables after they first shipped. A host whose migrations predate them would
+    /// otherwise fail in the middle of a resolve.</summary>
+    private static readonly (string Table, string Column)[] RequiredColumns =
+    [
+        ("StewardDecision", "BatchID"), ("StewardDecision", "Person"), ("StewardDecision", "Origin"), ("StewardDecision", "GroupHash"),
+    ];
+
+    /// <summary>The <c>AuditEntry.Action</c> of the row a resolve writes about the steward decisions it read.</summary>
+    public const string ResolveDecisionsAction = "resolve-decisions";
 
     /// <summary>Steward-surface tables (Phase 5). AuditEntry records EVERY steward action
     /// (verdicts, flags, future splits/overrides) — immutable, append-only. StewardDecision holds
@@ -549,7 +568,27 @@ public static partial class Registry
             AttrType    NVARCHAR(64) NULL,
             Value       NVARCHAR(1024) NULL,
             Active      BIT NOT NULL,
-            Payload     NVARCHAR(MAX) NULL)
+            Payload     NVARCHAR(MAX) NULL,
+            BatchID     BIGINT NULL,
+            Person      SMALLINT NULL,
+            Origin      VARCHAR(32) NULL,
+            GroupHash   VARCHAR(64) NULL);
+        IF COL_LENGTH('Darlastic.StewardDecision', 'BatchID') IS NULL
+        ALTER TABLE Darlastic.StewardDecision ADD BatchID BIGINT NULL, Person SMALLINT NULL, Origin VARCHAR(32) NULL, GroupHash VARCHAR(64) NULL;
+        IF OBJECT_ID('Darlastic.StewardDecisionRecord') IS NULL
+        CREATE TABLE Darlastic.StewardDecisionRecord (
+            BatchID     BIGINT NOT NULL,
+            Person      SMALLINT NOT NULL,
+            SourceSystem NVARCHAR(64) COLLATE {KeyCollation} NOT NULL,
+            SourceRecordId NVARCHAR(64) COLLATE {KeyCollation} NOT NULL,
+            IdentityIDBefore BIGINT NULL,
+            CONSTRAINT PK_StewardDecisionRecord PRIMARY KEY (BatchID, SourceSystem, SourceRecordId));
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_StewardDecisionRecord_SourceSystem_SourceRecordId')
+        CREATE INDEX IX_StewardDecisionRecord_SourceSystem_SourceRecordId ON Darlastic.StewardDecisionRecord (SourceSystem, SourceRecordId);
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_StewardDecisionRecord_IdentityIDBefore')
+        CREATE INDEX IX_StewardDecisionRecord_IdentityIDBefore ON Darlastic.StewardDecisionRecord (IdentityIDBefore);
+        IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_StewardDecision_BatchID')
+        CREATE INDEX IX_StewardDecision_BatchID ON Darlastic.StewardDecision (BatchID) WHERE BatchID IS NOT NULL;
         """;
 
     // ------------------------------------------------------------------ read-only surface (case browser / API)
@@ -660,19 +699,80 @@ public static partial class Registry
         if (Convert.ToInt32(Scalar(conn, "SELECT CASE WHEN OBJECT_ID('Darlastic.StewardDecision') IS NULL THEN 0 ELSE 1 END")) == 0)
             return StewardConstraints.None;
 
-        var c = new StewardConstraints();
-        using var cmd = new SqlCommand(
-            "SELECT Kind, Value FROM Darlastic.StewardDecision WHERE Active = 1 AND Kind IN ('merge','separate') AND Value IS NOT NULL", conn);
-        using var r = cmd.ExecuteReader();
-        while (r.Read()) c.Add(r.GetString(0), r.GetString(1));
+        // Everything this run applies is read up to one decision id, so a decision saved while the resolve runs waits
+        // for the next one as a whole (its people and its values together).
+        long upTo = Convert.ToInt64(Scalar(conn, "SELECT ISNULL(MAX(DecisionID), 0) FROM Darlastic.StewardDecision"));
+        var c = new StewardConstraints { LoadedUpTo = upTo };
+        using (var cmd = new SqlCommand(
+            "SELECT Kind, Value FROM Darlastic.StewardDecision WHERE Active = 1 AND Kind IN ('merge','separate') AND Value IS NOT NULL " +
+            "AND DecisionID <= @upTo", conn))
+        {
+            cmd.Parameters.AddWithValue("@upTo", upTo);
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) c.Add(r.GetString(0), r.GetString(1));
+        }
+
+        // Decisions about people: their records are kept with the batch. A registry whose schema predates the
+        // batch column has none.
+        if (Scalar(conn, "SELECT COL_LENGTH('Darlastic.StewardDecision', 'BatchID')") is null or DBNull
+            || Convert.ToInt32(Scalar(conn, "SELECT CASE WHEN OBJECT_ID('Darlastic.StewardDecisionRecord') IS NULL THEN 0 ELSE 1 END")) == 0)
+            return c;
+
+        var rows = new List<(long Id, string Kind, long Batch, short? Person)>();
+        using (var cmd = new SqlCommand(
+            "SELECT DecisionID, Kind, BatchID, Person FROM Darlastic.StewardDecision " +
+            "WHERE Active = 1 AND Kind IN ('same-set','separate-set') AND BatchID IS NOT NULL AND DecisionID <= @upTo ORDER BY DecisionID", conn))
+        {
+            cmd.Parameters.AddWithValue("@upTo", upTo);
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) rows.Add((r.GetInt64(0), r.GetString(1), r.GetInt64(2), r.IsDBNull(3) ? null : r.GetInt16(3)));
+        }
+        if (rows.Count == 0) return c;
+
+        var records = LoadBatchRecords(conn, "Kind IN ('same-set','separate-set')");
+        foreach (var (id, kind, batch, person) in rows)
+        {
+            if (!records.TryGetValue(batch, out var persons)) { c.AddSet(id, batch, kind, []); continue; }
+            if (kind == StewardVerdict.SameSet)
+                c.AddSet(id, batch, kind, person is { } p && persons.TryGetValue(p, out var set) ? [set] : []);
+            else
+                c.AddSet(id, batch, kind, [.. persons.OrderBy(x => x.Key).Select(x => x.Value)]);
+        }
         return c;
+    }
+
+    /// <summary>The records of the batches that have an Active decision row matching <paramref name="kindFilter"/>,
+    /// by batch and person.</summary>
+    private static Dictionary<long, Dictionary<short, List<(string System, string Id)>>> LoadBatchRecords(SqlConnection conn, string kindFilter)
+    {
+        var result = new Dictionary<long, Dictionary<short, List<(string, string)>>>();
+        using var cmd = new SqlCommand(
+            "SELECT r.BatchID, r.Person, r.SourceSystem, r.SourceRecordId FROM Darlastic.StewardDecisionRecord r " +
+            "WHERE r.BatchID IN (SELECT BatchID FROM Darlastic.StewardDecision WHERE Active = 1 AND BatchID IS NOT NULL AND " + kindFilter + ")", conn);
+        cmd.CommandTimeout = 300;
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            long batch = r.GetInt64(0);
+            short person = r.GetInt16(1);
+            var persons = result.TryGetValue(batch, out var ps) ? ps : result[batch] = [];
+            (persons.TryGetValue(person, out var list) ? list : persons[person] = []).Add((r.GetString(2), r.GetString(3)));
+        }
+        return result;
     }
 
     /// <summary>
     /// Load the Active sticky attribute overrides (<see cref="StewardVerdict.Override"/>) for a resolve to
     /// apply. <see cref="StewardOverrides.None"/> when the table doesn't exist yet.
     /// </summary>
-    public static StewardOverrides LoadStewardOverrides()
+    public static StewardOverrides LoadStewardOverrides() => LoadStewardOverrides(null, null);
+
+    /// <summary>
+    /// <see cref="LoadStewardOverrides()"/> for one resolve: only decisions up to <paramref name="upTo"/> (the decisions
+    /// its clustering read), and no values of the steward actions in <paramref name="skipBatches"/> (their decision about
+    /// people was not applied, so their values would land on the wrong customer).
+    /// </summary>
+    public static StewardOverrides LoadStewardOverrides(long? upTo, IReadOnlySet<long>? skipBatches)
     {
         using var conn = new SqlConnection(ConnectionString);
         conn.Open();
@@ -680,12 +780,39 @@ public static partial class Registry
             return StewardOverrides.None;
 
         var o = new StewardOverrides();
-        using var cmd = new SqlCommand(
+        using (var cmd = new SqlCommand(
             "SELECT SourceSystem, SourceRecordId, AttrType, Value, AtUtc, DecisionID FROM Darlastic.StewardDecision " +
             "WHERE Active = 1 AND Kind = 'override' AND SourceSystem IS NOT NULL AND SourceRecordId IS NOT NULL " +
-            "AND AttrType IS NOT NULL AND Value IS NOT NULL", conn);
-        using var r = cmd.ExecuteReader();
-        while (r.Read()) o.Add(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetDateTime(4), r.GetInt64(5));
+            "AND AttrType IS NOT NULL AND Value IS NOT NULL AND DecisionID <= @upTo", conn))
+        {
+            cmd.Parameters.AddWithValue("@upTo", upTo ?? long.MaxValue);
+            using var r = cmd.ExecuteReader();
+            while (r.Read()) o.Add(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetDateTime(4), r.GetInt64(5));
+        }
+
+        // Values a steward set on a person of a group decision: they go to the customer that holds most of that
+        // person's records.
+        if (Scalar(conn, "SELECT COL_LENGTH('Darlastic.StewardDecision', 'BatchID')") is null or DBNull
+            || Convert.ToInt32(Scalar(conn, "SELECT CASE WHEN OBJECT_ID('Darlastic.StewardDecisionRecord') IS NULL THEN 0 ELSE 1 END")) == 0)
+            return o;
+        var rows = new List<(long Batch, short Person, string Attr, string Value, DateTime At, long Id)>();
+        using (var cmd = new SqlCommand(
+            "SELECT BatchID, Person, AttrType, Value, AtUtc, DecisionID FROM Darlastic.StewardDecision " +
+            "WHERE Active = 1 AND Kind = 'override' AND SourceSystem IS NULL AND BatchID IS NOT NULL AND Person IS NOT NULL " +
+            "AND AttrType IS NOT NULL AND Value IS NOT NULL AND DecisionID <= @upTo", conn))
+        {
+            cmd.Parameters.AddWithValue("@upTo", upTo ?? long.MaxValue);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+                if (skipBatches is null || !skipBatches.Contains(r.GetInt64(0)))
+                    rows.Add((r.GetInt64(0), r.GetInt16(1), r.GetString(2), r.GetString(3), r.GetDateTime(4), r.GetInt64(5)));
+        }
+        if (rows.Count == 0) return o;
+
+        var records = LoadBatchRecords(conn, "Kind = 'override' AND SourceSystem IS NULL");
+        foreach (var (batch, person, attr, value, at, id) in rows)
+            if (records.TryGetValue(batch, out var persons) && persons.TryGetValue(person, out var set))
+                o.AddForPerson(set, attr, value, at, id);
         return o;
     }
 
@@ -1057,15 +1184,21 @@ public static partial class Registry
 
         // Sticky attribute overrides (a person set this customer's name, phone ...): put over survivorship's
         // choice for the customer that holds the override's anchor record. None for nearly every customer.
-        var overrides = LoadStewardOverrides();
+        var overrides = LoadStewardOverrides(merge.StewardDecisionsLoadedUpTo, merge.StewardBatchesNotApplied);
         m.StewardOverrides = overrides.Count;
+        if (overrides.HasPersonValues)
+        {
+            var indexOf = new Dictionary<(string, string), int>(records.Count);
+            for (int i = 0; i < records.Count; i++) indexOf[(records[i].SourceSystem, records[i].SourceRecordId)] = i;
+            overrides.Place((system, id) => indexOf.TryGetValue((system, id), out var i) ? Root(i) : null);
+        }
 
         foreach (var root in orderedRoots)
         {
             long id = finalId[root];
             var members = clusters[root].Select(i => records[i]).ToList();
             var survived = Merge.SurviveGolden(members, nameOptions: names);
-            if (!overrides.IsEmpty) survived = Merge.ApplyOverrides(survived, overrides.For(members));
+            if (!overrides.IsEmpty) survived = Merge.ApplyOverrides(survived, overrides.For(members, root));
             goldenName[id] = survived.FirstOrDefault(g => g.AttrType == "full_name")?.Value ?? "";
             Stage(ArtGolden, id.ToString(CultureInfo.InvariantCulture), GoldenCanonical(id, survived, Key, clusters[root]));
 
@@ -1368,6 +1501,24 @@ public static partial class Registry
             cmd.Parameters.AddWithValue("@no", m.AbsentSources.Count > 0 ? $"absent sources frozen: {string.Join(",", m.AbsentSources)}" : (object)DBNull.Value);
             cmd.ExecuteNonQuery();
         }
+        // Which steward decisions this run read, and which it could not apply, so the steward pages can say whether a
+        // decision is applied, waiting for the next resolve, or held back. Written only when decisions exist.
+        if (merge.StewardDecisionsLoadedUpTo is > 0 and var upTo)
+            using (var cmd = new SqlCommand(
+                "INSERT INTO Darlastic.AuditEntry (AtUtc, Actor, Action, TargetKey, Payload) VALUES (SYSUTCDATETIME(), @a, @ac, @t, @p)", conn, tx))
+            {
+                cmd.Parameters.AddWithValue("@a", "darlastic-resolve");
+                cmd.Parameters.AddWithValue("@ac", ResolveDecisionsAction);
+                cmd.Parameters.AddWithValue("@t", $"run:{m.RunId}");
+                cmd.Parameters.AddWithValue("@p", System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    upTo,
+                    applied = merge.StewardSetsApplied,
+                    conflicts = merge.StewardBatchesInConflict.Order(),
+                    notApplied = merge.StewardBatchesNotApplied.Order(),
+                }));
+                cmd.ExecuteNonQuery();
+            }
         tx.Commit();
         return m;
     }

@@ -1,0 +1,518 @@
+@attribute [Route($"{DarlasticRoutes.Prefix}/StewardGroups/{{GroupId:long}}")]
+@attribute [Authorize]
+@inject HttpClient Http
+@inject IOptions<DarlasticWebOptions> DarlasticOptionsAccessor
+@inject ISnackbar Snackbar
+
+@*
+    One review group: every customer of the group side by side, a column each, with how each two of them are linked
+    and the records behind each one. The steward puts each customer into a person (A, B, ...) or leaves it as "not
+    sure", picks the values each person keeps where its customers differ, and saves. The next update applies it.
+*@
+
+<MudStack Spacing="3" Class="pa-4">
+    <MudStack Row AlignItems="AlignItems.Center" Spacing="1">
+        <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.ArrowBack" Href="@($"{DarlasticRoutes.Prefix}/StewardGroups")">
+            Review groups
+        </MudButton>
+    </MudStack>
+
+    @if (_loading)
+    {
+        <MudProgressLinear Indeterminate Color="Color.Primary" />
+    }
+    else if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Warning" Dense>@_error</MudAlert>
+    }
+    else if (_group is not null)
+    {
+        var customers = _group.Customers;
+        <MudStack Spacing="0">
+            <MudText Typo="Typo.h5">@customers.Count customers that may be one person</MudText>
+            <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                @customers.Sum(c => c.RecordCount) records in all@(Plain ? "" : $" · group {_group.GroupID} · run {_group.RunID}")
+            </MudText>
+        </MudStack>
+
+        @if (_group.Decisions.Count > 0)
+        {
+            <MudAlert Severity="Severity.Info" Dense>
+                @_group.Decisions.Count decision@(_group.Decisions.Count == 1 ? " was" : "s were") recorded on this group since the last update.
+                They apply at the next update.
+            </MudAlert>
+        }
+
+        @foreach (var batch in _group.Batches)
+        {
+            <MudAlert Severity="@(batch.HeldBack ? Severity.Warning : batch.Waiting ? Severity.Info : Severity.Normal)" Dense data-batch-id="@batch.BatchID">
+                <MudStack Row AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap">
+                    <MudText Typo="Typo.body2">
+                        <b>@(batch.Waiting ? "Decided, waiting for the next update:"
+                            : batch.Conflict ? "Not applied, because an older decision says the opposite:"
+                            : batch.HeldBack ? "Not applied, because its customers' records are gone:"
+                            : "Standing decision:")</b>
+                        @BatchText(batch)
+                        <span class="mud-text-secondary">(@batch.Actor, @batch.AtUtc.ToLocalTime().ToString("g"))</span>
+                    </MudText>
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default" Disabled="_saving"
+                               OnClick="@(() => UndoAsync(batch.BatchID))">Undo</MudButton>
+                </MudStack>
+            </MudAlert>
+        }
+
+        @if (!Locked)
+        {
+            <MudStack Row Spacing="2" AlignItems="AlignItems.Center" Class="flex-wrap">
+                <MudText Typo="Typo.subtitle1"><b>Your decision</b></MudText>
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="AllOne">All one person</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="AllDifferent">All different people</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ClearDecision">Clear</MudButton>
+                <MudText Typo="Typo.caption" Class="mud-text-secondary">or choose a person for each customer in the first row below</MudText>
+            </MudStack>
+        }
+
+        <MudPaper Outlined Style="overflow-x: auto;">
+            <MudSimpleTable Dense Bordered Style="min-width: 100%;">
+                <thead>
+                    <tr>
+                        <th style="width: 140px;"></th>
+                        @for (int i = 0; i < customers.Count; i++)
+                        {
+                            var c = customers[i];
+                            int number = i + 1;
+                            <th data-customer-id="@c.ID">
+                                <MudStack Spacing="0">
+                                    <MudText Typo="Typo.subtitle1"><b>Customer @number</b></MudText>
+                                    <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                                        @c.RecordCount record@(c.RecordCount == 1 ? "" : "s")@(Plain ? "" : $" · #{c.ID}")
+                                    </MudText>
+                                </MudStack>
+                            </th>
+                        }
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (!Locked)
+                    {
+                        <tr>
+                            <td><MudText Typo="Typo.caption" Class="mud-text-secondary">Who is this?</MudText></td>
+                            @foreach (var c in customers)
+                            {
+                                var id = c.ID;
+                                <td>
+                                    <MudSelect T="int" Value="@PersonOf(id)" ValueChanged="@(v => SetPerson(id, v))" Dense
+                                               Variant="Variant.Outlined" Margin="Margin.Dense" Style="min-width: 140px;">
+                                        <MudSelectItem T="int" Value="-1">Not sure</MudSelectItem>
+                                        @for (int p = 0; p < customers.Count; p++)
+                                        {
+                                            int person = p;
+                                            <MudSelectItem T="int" Value="@person">Person @Letter(person)</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                </td>
+                            }
+                        </tr>
+                    }
+                    @FieldRow("Name", c => c.FullName)
+                    @FieldRow("Main phone", c => c.Phone, ltr: true)
+                    @FieldRow("National ID", c => c.IDNumber, ltr: true)
+                    @FieldRow("E-mail", c => c.Email, ltr: true)
+                    @FieldRow("City", c => c.City)
+                    <tr>
+                        <td><MudText Typo="Typo.caption" Class="mud-text-secondary">Sources</MudText></td>
+                        @foreach (var c in customers)
+                        {
+                            <td>
+                                <MudStack Row Spacing="1" Class="flex-wrap">
+                                    @foreach (var s in c.Records.GroupBy(r => r.SourceLabel ?? r.SourceSystem).OrderByDescending(g => g.Count()))
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@s.Key @s.Count()</MudChip>
+                                    }
+                                </MudStack>
+                            </td>
+                        }
+                    </tr>
+                </tbody>
+            </MudSimpleTable>
+        </MudPaper>
+
+        @if (!Locked)
+        {
+            var persons = Persons();
+            var picks = ValueChoices(persons);
+            @if (picks.Count > 0)
+            {
+                <MudText Typo="Typo.h6" Class="mt-2">Values to keep</MudText>
+                <MudText Typo="Typo.body2" Class="mud-text-secondary">
+                    Where the customers of one person differ, choose the value the person keeps. "Let the system choose" keeps
+                    the value the update would choose by itself.
+                </MudText>
+                @foreach (var pick in picks)
+                {
+                    var key = (pick.Person, pick.Field);
+                    <MudPaper Outlined Class="px-3 py-2">
+                        <MudText Typo="Typo.body2"><b>Person @Letter(pick.Person)</b> · @pick.Label</MudText>
+                        <MudRadioGroup T="string" Value="@(_valueFrom.GetValueOrDefault(key) ?? "")"
+                                       ValueChanged="@(v => _valueFrom[key] = string.IsNullOrEmpty(v) ? null : v)">
+                            <MudRadio T="string" Value="@("")" Dense>Let the system choose</MudRadio>
+                            @foreach (var option in pick.Options)
+                            {
+                                <MudRadio T="string" Value="@option.CustomerID" Dense>
+                                    Customer @Number(option.CustomerID): <bdi dir="@(pick.Ltr ? "ltr" : "auto")">@option.Value</bdi>
+                                </MudRadio>
+                            }
+                        </MudRadioGroup>
+                    </MudPaper>
+                }
+            }
+
+            <MudPaper Outlined Class="pa-3">
+                <MudStack Spacing="2">
+                    <MudText Typo="Typo.body1">@DecisionText(persons)</MudText>
+                    <MudTextField T="string" @bind-Value="_note" Label="Note (optional)" Variant="Variant.Outlined" Margin="Margin.Dense" Lines="2" MaxLength="500" />
+                    <MudStack Row Spacing="2" AlignItems="AlignItems.Center">
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_saving || !CanSave(persons))" OnClick="SaveAsync">
+                            Save decision
+                        </MudButton>
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">The next update applies it. You can undo it.</MudText>
+                    </MudStack>
+                </MudStack>
+            </MudPaper>
+        }
+
+        <MudText Typo="Typo.h6" Class="mt-2">How they are linked</MudText>
+        <MudStack Spacing="1">
+            @foreach (var link in _group.Links)
+            {
+                <MudPaper Outlined Class="px-3 py-2">
+                    <MudStack Row Spacing="2" AlignItems="AlignItems.Center" Class="flex-wrap">
+                        <MudText Typo="Typo.body1"><b>Customer @Number(link.CustomerA)</b> and <b>Customer @Number(link.CustomerB)</b></MudText>
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="@StewardText.ScoreColor(link.Score)">
+                            @(Plain ? StewardText.LikenessCue(link.Score) : link.Score.ToString("F3"))
+                        </MudChip>
+                        @if (link.Shared.Count > 0)
+                        {
+                            <MudText Typo="Typo.body2">same @string.Join(", ", link.Shared.Select(StewardText.Field))</MudText>
+                        }
+                        @if (link.Differ.Count > 0)
+                        {
+                            <MudText Typo="Typo.body2" Color="Color.Error">different @string.Join(", ", link.Differ.Select(StewardText.Field))</MudText>
+                        }
+                        <MudSpacer />
+                        <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                            @link.Pairs record pair@(link.Pairs == 1 ? "" : "s")@(Plain ? "" : $" · strongest {link.RecordA} ~ {link.RecordB}")
+                        </MudText>
+                    </MudStack>
+                </MudPaper>
+            }
+        </MudStack>
+
+        <MudText Typo="Typo.h6" Class="mt-2">Records</MudText>
+        <MudExpansionPanels MultiExpansion Outlined>
+            @for (int i = 0; i < customers.Count; i++)
+            {
+                var c = customers[i];
+                int number = i + 1;
+                <MudExpansionPanel>
+                    <TitleContent>
+                        <MudText><b>Customer @number</b> · @c.RecordCount record@(c.RecordCount == 1 ? "" : "s")@(c.RecordCount > c.Records.Count ? $", first {c.Records.Count} shown" : "")</MudText>
+                    </TitleContent>
+                    <ChildContent>
+                        <MudSimpleTable Dense Hover Style="overflow-x: auto;">
+                            <thead>
+                                <tr>
+                                    <th>Source</th>
+                                    <th>Name</th>
+                                    <th>Phones</th>
+                                    <th>National ID</th>
+                                    <th>City</th>
+                                    <th>Address</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var r in c.Records)
+                                {
+                                    <tr>
+                                        <td style="white-space: nowrap;">@(r.SourceLabel ?? r.SourceSystem) <span class="mud-text-secondary" style="font-family: monospace;">#@r.SourceRecordId</span></td>
+                                        <td><bdi>@r.RawName</bdi></td>
+                                        <td><bdi dir="ltr">@string.Join(", ", r.Phones)</bdi></td>
+                                        <td><bdi dir="ltr">@r.NationalId</bdi></td>
+                                        <td>@r.City</td>
+                                        <td><bdi>@r.Address</bdi></td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </MudSimpleTable>
+                    </ChildContent>
+                </MudExpansionPanel>
+            }
+        </MudExpansionPanels>
+    }
+</MudStack>
+
+@code {
+    [Parameter] public long GroupId { get; set; }
+
+    private StewardGroupDTO? _group;
+    private bool _loading = true;
+    private string? _error;
+
+    private DarlasticWebOptions DarlasticOptions => DarlasticOptionsAccessor.Value;
+    private bool Plain => DarlasticOptions.PlainLanguageStewardQueue;
+
+    // The steward's draft: customer -> person (0 = A, 1 = B, ...; -1 = not sure), and (person, field) -> the customer
+    // whose value the person keeps (null = the system chooses).
+    private readonly Dictionary<string, int> _personOf = new();
+    private readonly Dictionary<(int Person, string Field), string?> _valueFrom = new();
+    private string? _note;
+    private bool _saving;
+
+    /// <summary>A decision on the group waits for the next update: the server refuses another one until then.</summary>
+    private bool Locked => _group is null || _group.Batches.Any(b => b.Waiting);
+
+    private sealed record Choice(int Person, string Field, string Label, bool Ltr, List<(string CustomerID, string Value)> Options);
+
+    /// <summary>The fields a person can keep a value of. The values are compared by the server's value keys, because the
+    /// shown text may be masked.</summary>
+    private static readonly (string Field, string Label, bool Ltr, Func<StewardGroupCustomerDTO, string?> Value)[] Fields =
+    [
+        ("full_name", "Name", false, c => c.FullName),
+        ("phone", "Main phone", true, c => c.Phone),
+        ("national_id", "National ID", true, c => c.IDNumber),
+        ("email", "E-mail", true, c => c.Email),
+        ("city", "City", false, c => c.City),
+    ];
+
+    protected override Task OnParametersSetAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _error = null;
+        _personOf.Clear();
+        _valueFrom.Clear();
+        _note = null;
+        try
+        {
+            var response = await Http.GetAsync($"{DarlasticOptions.ResolvedRoutePrefix}StewardGroups/{GroupId}");
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                _error = "This group is not in the queue any more. The last update may have settled it.";
+            else
+            {
+                response.EnsureSuccessStatusCode();
+                _group = await response.Content.ReadFromJsonAsync<StewardGroupDTO>();
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Could not load the group: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private int Number(string customerId) => _group!.Customers.FindIndex(c => c.ID == customerId) + 1;
+
+    private static string Letter(int person) => ((char)('A' + person)).ToString();
+
+    private int PersonOf(string customerId) => _personOf.GetValueOrDefault(customerId, -1);
+
+    private void SetPerson(string customerId, int person)
+    {
+        _personOf[customerId] = person;
+        DropStalePicks();
+    }
+
+    private void AllOne()
+    {
+        foreach (var c in _group!.Customers) _personOf[c.ID] = 0;
+        DropStalePicks();
+    }
+
+    private void AllDifferent()
+    {
+        for (int i = 0; i < _group!.Customers.Count; i++) _personOf[_group.Customers[i].ID] = i;
+        DropStalePicks();
+    }
+
+    private void ClearDecision()
+    {
+        _personOf.Clear();
+        _valueFrom.Clear();
+    }
+
+    /// <summary>The people as the steward drew them, by letter, each with its customers in page order. Letters with no
+    /// customer are left out.</summary>
+    private List<(int Person, List<string> Customers)> Persons() =>
+        [.. _group!.Customers
+            .Where(c => PersonOf(c.ID) >= 0)
+            .GroupBy(c => PersonOf(c.ID))
+            .OrderBy(g => g.Key)
+            .Select(g => (g.Key, g.Select(c => c.ID).ToList()))];
+
+    /// <summary>The fields where the customers of one person have two or more different values.</summary>
+    private List<Choice> ValueChoices(List<(int Person, List<string> Customers)> persons)
+    {
+        var result = new List<Choice>();
+        foreach (var (person, ids) in persons.Where(p => p.Customers.Count > 1))
+        {
+            var members = _group!.Customers.Where(c => ids.Contains(c.ID)).ToList();
+            foreach (var (field, label, ltr, value) in Fields)
+            {
+                // One option per distinct value: the first customer that has it.
+                var options = members
+                    .Where(c => c.ValueKeys.ContainsKey(field))
+                    .GroupBy(c => c.ValueKeys[field])
+                    .Select(g => (g.First().ID, value(g.First()) ?? ""))
+                    .ToList();
+                if (options.Count > 1)
+                    result.Add(new Choice(person, field, label, ltr, options));
+            }
+        }
+        return result;
+    }
+
+    /// <summary>A pick whose customer is no longer in that person is dropped.</summary>
+    private void DropStalePicks()
+    {
+        foreach (var key in _valueFrom.Keys.ToList())
+            if (_valueFrom[key] is { } from && PersonOf(from) != key.Person) _valueFrom.Remove(key);
+    }
+
+    private static bool CanSave(List<(int Person, List<string> Customers)> persons) =>
+        persons.Count > 1 || (persons.Count == 1 && persons[0].Customers.Count > 1);
+
+    private string DecisionText(List<(int Person, List<string> Customers)> persons)
+    {
+        if (!CanSave(persons))
+            return "Choose a person for the customers. Customers in one person are joined into one customer. Different people stay apart.";
+        var parts = new List<string>();
+        foreach (var (person, ids) in persons)
+            parts.Add(ids.Count > 1
+                ? $"Customers {Join(ids.Select(Number))} are one person ({Letter(person)})."
+                : $"Customer {Number(ids[0])} is person {Letter(person)}.");
+        if (persons.Count > 1) parts.Add($"The {persons.Count} people are different people.");
+        var unsure = _group!.Customers.Where(c => PersonOf(c.ID) < 0).Select(c => Number(c.ID)).ToList();
+        if (unsure.Count > 0) parts.Add($"You are not sure about customer{(unsure.Count == 1 ? "" : "s")} {Join(unsure)}; they stay as they are.");
+        return string.Join(" ", parts);
+    }
+
+    private string BatchText(StewardGroupBatchDTO batch)
+    {
+        string Name(string id) => Number(id) is > 0 and var n ? $"{n}" : $"#{id}";
+        var parts = new List<string>();
+        foreach (var person in batch.Persons.Where(p => p.Count > 0))
+            parts.Add(person.Count > 1 ? $"customers {Join(person.Select(Name))} are one person" : $"customer {Name(person[0])} is one person");
+        var text = string.Join("; ", parts);
+        if (batch.Persons.Count > 1) text += $"; the {batch.Persons.Count} people are different";
+        if (batch.NotSure.Count > 0) text += $"; not sure about {Join(batch.NotSure.Select(Name))}";
+        if (batch.Values > 0) text += $"; {batch.Values} value{(batch.Values == 1 ? "" : "s")} chosen";
+        if (!string.IsNullOrWhiteSpace(batch.Note)) text += $". Note: {batch.Note}";
+        return text + ".";
+    }
+
+    private static string Join<T>(IEnumerable<T> items)
+    {
+        var list = items.Select(i => i!.ToString()!).ToList();
+        return list.Count <= 1 ? string.Join("", list) : string.Join(", ", list.Take(list.Count - 1)) + " and " + list[^1];
+    }
+
+    private async Task SaveAsync()
+    {
+        var persons = Persons();
+        if (_group is null || !CanSave(persons)) return;
+        var request = new StewardGroupDecisionRequestDTO
+        {
+            GroupHash = _group.GroupHash,
+            Note = string.IsNullOrWhiteSpace(_note) ? null : _note.Trim(),
+            Persons = [.. persons.Select(p => new StewardPersonDTO
+            {
+                Customers = p.Customers,
+                ValueFrom = _valueFrom
+                    .Where(v => v.Key.Person == p.Person && v.Value is not null && p.Customers.Contains(v.Value))
+                    .ToDictionary(v => v.Key.Field, v => v.Value!),
+            })],
+        };
+        _saving = true;
+        try
+        {
+            var response = await Http.PostAsJsonAsync($"{DarlasticOptions.ResolvedRoutePrefix}StewardGroups/{GroupId}/decision", request);
+            if (!response.IsSuccessStatusCode)
+            {
+                Snackbar.Add(await MessageOf(response), Severity.Warning);
+                return;
+            }
+            Snackbar.Add("Saved. The next update applies the decision.", Severity.Success);
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Could not save the decision: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private async Task UndoAsync(string batchId)
+    {
+        _saving = true;
+        try
+        {
+            var response = await Http.PostAsync($"{DarlasticOptions.ResolvedRoutePrefix}StewardGroups/decisions/{batchId}/undo", null);
+            if (!response.IsSuccessStatusCode)
+            {
+                Snackbar.Add(await MessageOf(response), Severity.Warning);
+                return;
+            }
+            Snackbar.Add("Undone. The next update returns the customers to the system's own judgement.", Severity.Success);
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Could not undo the decision: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private static async Task<string> MessageOf(HttpResponseMessage response)
+    {
+        var text = (await response.Content.ReadAsStringAsync()).Trim();
+        if (text.StartsWith('"') && text.EndsWith('"') && text.Length > 1) text = text[1..^1];
+        if (text.StartsWith('{')) text = "";
+        return string.IsNullOrWhiteSpace(text) ? $"The server refused it ({(int)response.StatusCode})." : text;
+    }
+
+    /// <summary>One field across the customers. A value another customer of the group also has is highlighted.</summary>
+    private RenderFragment FieldRow(string label, Func<StewardGroupCustomerDTO, string?> value, bool ltr = false) => __builder =>
+    {
+        var values = _group!.Customers.Select(value).ToList();
+        <tr>
+            <td><MudText Typo="Typo.caption" Class="mud-text-secondary">@label</MudText></td>
+            @for (int i = 0; i < values.Count; i++)
+            {
+                var v = values[i];
+                bool shared = !string.IsNullOrWhiteSpace(v) && values.Where((other, j) => j != i).Any(o => string.Equals(o, v, StringComparison.OrdinalIgnoreCase));
+                <td>
+                    @if (string.IsNullOrWhiteSpace(v))
+                    {
+                        <MudText Typo="Typo.body2" Class="mud-text-disabled">—</MudText>
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.body1" Color="@(shared ? Color.Primary : Color.Default)" Style="@(shared ? "font-weight: 600;" : null)">
+                            <bdi dir="@(ltr ? "ltr" : "auto")">@v</bdi>
+                        </MudText>
+                    }
+                </td>
+            }
+        </tr>
+    };
+}

@@ -1,0 +1,191 @@
+@attribute [Route($"{DarlasticRoutes.Prefix}/{nameof(StewardGroups)}")]
+@attribute [Authorize]
+@inject HttpClient Http
+@inject NavigationManager Nav
+@inject IOptions<DarlasticWebOptions> DarlasticOptionsAccessor
+
+@*
+    The steward queue by review group: one row per group of customers that the last update links with uncertain record
+    pairs, instead of one card per record pair. A customer with many records was asked about once per pair; here the
+    steward opens the group once and sees every customer in it side by side.
+*@
+
+<MudStack Spacing="3" Class="pa-4">
+    <MudStack Row AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Class="flex-wrap">
+        <MudStack Spacing="0">
+            <MudText Typo="Typo.h5">Review groups</MudText>
+            <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                Customers that may be the same person. Open a group to see them side by side.
+            </MudText>
+        </MudStack>
+        <MudStack Row Spacing="2" AlignItems="AlignItems.Center">
+            @if (_page is not null)
+            {
+                <MudTooltip Text="@($"The old queue showed these as {_page.AllPairs:N0} separate record pairs")">
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default">
+                        @_page.AllGroups.ToString("N0") group@(_page.AllGroups == 1 ? "" : "s")
+                    </MudChip>
+                </MudTooltip>
+                @if (_page.RunFinishedUtc is { } at)
+                {
+                    <MudText Typo="Typo.caption" Class="mud-text-secondary">Last update @Local(at)</MudText>
+                }
+            }
+            <MudTooltip Text="Reload the list">
+                <MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="@(() => Load(_skip))" Disabled="_loading" />
+            </MudTooltip>
+        </MudStack>
+    </MudStack>
+
+    <MudStack Row Spacing="3" AlignItems="AlignItems.Center" Class="flex-wrap">
+        <MudSelect T="string" Label="Source" Value="_source" ValueChanged="@(v => SetFilter(() => _source = v))"
+                   Variant="Variant.Outlined" Margin="Margin.Dense" Dense Style="min-width: 220px;" Clearable>
+            @foreach (var s in _page?.Sources ?? [])
+            {
+                <MudSelectItem T="string" Value="@s.SourceSystem">@(s.SourceLabel ?? s.SourceSystem)</MudSelectItem>
+            }
+        </MudSelect>
+        <MudSelect T="int" Label="Size" Value="_minCustomers" ValueChanged="@(v => SetFilter(() => _minCustomers = v))"
+                   Variant="Variant.Outlined" Margin="Margin.Dense" Dense Style="min-width: 200px;">
+            <MudSelectItem T="int" Value="0">Any size</MudSelectItem>
+            <MudSelectItem T="int" Value="3">3 or more customers</MudSelectItem>
+            <MudSelectItem T="int" Value="4">4 or more customers</MudSelectItem>
+        </MudSelect>
+        <MudSelect T="string" Label="Order" Value="_sort" ValueChanged="@(v => SetFilter(() => _sort = v))"
+                   Variant="Variant.Outlined" Margin="Margin.Dense" Dense Style="min-width: 220px;">
+            <MudSelectItem T="string" Value="@("score")">Closest calls first</MudSelectItem>
+            <MudSelectItem T="string" Value="@("size")">Largest groups first</MudSelectItem>
+            <MudSelectItem T="string" Value="@("age")">Waiting longest first</MudSelectItem>
+        </MudSelect>
+    </MudStack>
+
+    @if (_loading)
+    {
+        <MudProgressLinear Indeterminate Color="Color.Primary" />
+    }
+    else if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Dense>@_error</MudAlert>
+    }
+    else if (_page is null || _page.Groups.Count == 0)
+    {
+        <MudAlert Severity="Severity.Success" Dense>
+            @(_page?.AllGroups > 0 ? "No group matches these filters." : "Nothing to review. Every customer was clear enough to settle automatically.")
+        </MudAlert>
+    }
+    else
+    {
+        <MudSimpleTable Dense Hover Outlined Style="overflow-x: auto;">
+            <thead>
+                <tr>
+                    <th>Customers</th>
+                    <th>Size</th>
+                    <th>Likeness</th>
+                    <th>Sources</th>
+                    <th>Waiting since</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var g in _page.Groups)
+                {
+                    var group = g;
+                    <tr style="cursor: pointer;" @onclick="@(() => Open(group))" data-group-id="@group.GroupID">
+                        <td>
+                            <MudStack Spacing="0">
+                                @foreach (var (name, number) in group.Names.Select((n, i) => (n, i + 1)))
+                                {
+                                    <MudText Typo="Typo.body2"><b>@number</b> @(string.IsNullOrWhiteSpace(name) ? "(no name)" : name)</MudText>
+                                }
+                            </MudStack>
+                        </td>
+                        <td style="white-space: nowrap;">
+                            <MudText Typo="Typo.body2">@group.Customers customers</MudText>
+                            <MudText Typo="Typo.caption" Class="mud-text-secondary">@group.Records records · @group.Pairs pair@(group.Pairs == 1 ? "" : "s")</MudText>
+                        </td>
+                        <td>
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="@StewardText.ScoreColor(group.MaxScore)">
+                                @(Plain ? StewardText.LikenessCue(group.MaxScore) : $"{group.MinScore:F3} – {group.MaxScore:F3}")
+                            </MudChip>
+                        </td>
+                        <td>
+                            <MudStack Row Spacing="1" Class="flex-wrap">
+                                @foreach (var s in group.Sources)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@(s.SourceLabel ?? s.SourceSystem)</MudChip>
+                                }
+                            </MudStack>
+                        </td>
+                        <td style="white-space: nowrap;">
+                            <MudText Typo="Typo.body2">@(group.WaitingSinceUtc is { } w ? Local(w) : "")</MudText>
+                            @if (group.DecisionsWaiting > 0)
+                            {
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info">decided, applies at next update</MudChip>
+                            }
+                        </td>
+                        <td>
+                            <MudIconButton Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" OnClick="@(() => Open(group))" />
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </MudSimpleTable>
+
+        <MudStack Row Spacing="2" AlignItems="AlignItems.Center" Justify="Justify.Center">
+            <MudButton Disabled="@(_skip == 0 || _loading)" OnClick="@(() => Load(Math.Max(0, _skip - PageSize)))"
+                       StartIcon="@Icons.Material.Filled.ChevronLeft">Previous</MudButton>
+            <MudText Typo="Typo.body2">@(_skip + 1)–@(_skip + _page.Groups.Count) of @_page.Total.ToString("N0")</MudText>
+            <MudButton Disabled="@(_skip + _page.Groups.Count >= _page.Total || _loading)" OnClick="@(() => Load(_skip + PageSize))"
+                       EndIcon="@Icons.Material.Filled.ChevronRight">Next</MudButton>
+        </MudStack>
+    }
+</MudStack>
+
+@code {
+    private const int PageSize = 25;
+
+    private StewardGroupPageDTO? _page;
+    private bool _loading = true;
+    private string? _error;
+    private int _skip;
+    private string? _source;
+    private int _minCustomers;
+    private string _sort = "score";
+
+    private DarlasticWebOptions DarlasticOptions => DarlasticOptionsAccessor.Value;
+    private bool Plain => DarlasticOptions.PlainLanguageStewardQueue;
+
+    protected override Task OnInitializedAsync() => Load(0);
+
+    private Task SetFilter(Action set)
+    {
+        set();
+        return Load(0);
+    }
+
+    private async Task Load(int skip)
+    {
+        _loading = true;
+        _error = null;
+        StateHasChanged();
+        try
+        {
+            var url = $"{DarlasticOptions.ResolvedRoutePrefix}StewardGroups?skip={skip}&top={PageSize}&sort={_sort}&minCustomers={_minCustomers}";
+            if (!string.IsNullOrWhiteSpace(_source)) url += $"&source={Uri.EscapeDataString(_source)}";
+            _page = await Http.GetFromJsonAsync<StewardGroupPageDTO>(url);
+            _skip = skip;
+        }
+        catch (Exception ex)
+        {
+            _error = $"Could not load the review groups: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void Open(StewardGroupSummaryDTO group) => Nav.NavigateTo($"{DarlasticRoutes.Prefix}/StewardGroups/{group.GroupID}");
+
+    private static string Local(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+}

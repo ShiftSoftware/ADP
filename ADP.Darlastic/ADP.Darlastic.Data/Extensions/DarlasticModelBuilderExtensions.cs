@@ -83,6 +83,19 @@ public static class DarlasticModelBuilderExtensions
             x.Property(e => e.SourceRecordId).HasMaxLength(64).UseCollation(KeyCollation);
             x.Property(e => e.AttrType).HasMaxLength(64);
             x.Property(e => e.Value).HasMaxLength(1024);
+            x.Property(e => e.Origin).HasColumnType("varchar(32)");
+            x.Property(e => e.GroupHash).HasColumnType("varchar(64)");
+            x.HasIndex(e => e.BatchID).HasFilter("[BatchID] IS NOT NULL");
+        });
+
+        modelBuilder.Entity<StewardDecisionRecord>(x =>
+        {
+            x.ToTable("StewardDecisionRecord", schema);
+            x.HasKey(e => new { e.BatchID, e.SourceSystem, e.SourceRecordId });
+            x.Property(e => e.SourceSystem).HasMaxLength(64).UseCollation(KeyCollation);
+            x.Property(e => e.SourceRecordId).HasMaxLength(64).UseCollation(KeyCollation);
+            x.HasIndex(e => new { e.SourceSystem, e.SourceRecordId });
+            x.HasIndex(e => e.IdentityIDBefore);
         });
 
         modelBuilder.Entity<StewardQueueEntry>(x =>

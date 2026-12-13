@@ -41,9 +41,49 @@ public sealed class StewardConstraints
     private readonly HashSet<string> _merge = new(StringComparer.Ordinal);
     private readonly HashSet<string> _separate = new(StringComparer.Ordinal);
 
+    private readonly List<SetDecision> _sets = [];
+    private bool _sorted = true;
+
     public int MergeCount => _merge.Count;
     public int SeparateCount => _separate.Count;
-    public bool IsEmpty => _merge.Count == 0 && _separate.Count == 0;
+    public bool IsEmpty => _merge.Count == 0 && _separate.Count == 0 && _sets.Count == 0;
+
+    /// <summary>Decisions about people (<see cref="StewardVerdict.SameSet"/>, <see cref="StewardVerdict.SeparateSet"/>),
+    /// oldest first.</summary>
+    public IReadOnlyList<SetDecision> SetDecisions
+    {
+        get
+        {
+            if (!_sorted) { _sets.Sort((a, b) => a.DecisionId.CompareTo(b.DecisionId)); _sorted = true; }
+            return _sets;
+        }
+    }
+
+    /// <summary>The highest decision id in the table when these decisions were loaded: a decision with a higher id was
+    /// made later and waits for the next resolve. Null when the decisions did not come from the table.</summary>
+    public long? LoadedUpTo { get; set; }
+
+    public int SameSetCount => _sets.Count(d => !d.Separate);
+    public int SeparateSetCount => _sets.Count(d => d.Separate);
+
+    /// <summary>One decision about people. <see cref="Persons"/> holds one record set for "same person" (the records to
+    /// join) and two or more for "different people" (the sets to keep apart). <see cref="BatchId"/> is the steward action
+    /// it belongs to.</summary>
+    public sealed record SetDecision(long DecisionId, long BatchId, bool Separate, IReadOnlyList<IReadOnlyList<(string System, string Id)>> Persons);
+
+    /// <summary>Add one decision about people. The decisions are applied in the order of <paramref name="decisionId"/>,
+    /// so an older decision wins over a newer one that contradicts it.</summary>
+    public void AddSet(long decisionId, long batchId, string kind, IReadOnlyList<IReadOnlyList<(string System, string Id)>> persons)
+    {
+        bool separate = kind switch
+        {
+            StewardVerdict.SameSet => false,
+            StewardVerdict.SeparateSet => true,
+            _ => throw new ArgumentException($"'{kind}' is not a decision about people.", nameof(kind)),
+        };
+        if (_sets.Count > 0 && _sets[^1].DecisionId > decisionId) _sorted = false;
+        _sets.Add(new SetDecision(decisionId, batchId, separate, persons));
+    }
 
     /// <summary>Every decided pair key, whichever way it was decided — the queue-suppression set.</summary>
     public IEnumerable<string> DecidedPairKeys => _merge.Concat(_separate);

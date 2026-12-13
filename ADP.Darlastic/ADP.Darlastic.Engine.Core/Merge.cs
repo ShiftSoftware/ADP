@@ -68,6 +68,22 @@ public static class Merge
         /// would have put such a pair into one identity. Both 0 when the option is off.</summary>
         public int CannotLinkPairs, ConflictBlockedEdges;
 
+        /// <summary>Steward decisions about people (<see cref="StewardVerdict.SameSet"/>, <see cref="StewardVerdict.SeparateSet"/>):
+        /// how many were applied, how many were not applied because an older decision contradicts them, and how many
+        /// apply to nothing this run (their records are gone).</summary>
+        public int StewardSetsApplied, StewardSetConflicts, StewardSetUnmatched;
+        /// <summary>The steward actions (batches) with a decision about people that was not applied: contradicted by an
+        /// older decision, or with nothing left to apply to. Their values are not applied either.</summary>
+        public HashSet<long> StewardBatchesNotApplied = [];
+        /// <summary>The steward actions with a decision about people that this run contradicted (a subset of
+        /// <see cref="StewardBatchesNotApplied"/>).</summary>
+        public HashSet<long> StewardBatchesInConflict = [];
+        /// <summary><see cref="StewardConstraints.LoadedUpTo"/> of the decisions this run applied.</summary>
+        public long? StewardDecisionsLoadedUpTo;
+        /// <summary>Band pairs kept out of the queue because a decision about people keeps their two customers apart
+        /// (also counted in <see cref="StewardSuppressedPairs"/>).</summary>
+        public int StewardHeldApartPairs;
+
         // ---------------------------------------------------------------- case evidence
         // The resolve's pair walk is the ONLY pass that sees the whole corpus. Everything below is
         // collected during it because no later query can recover it: a surface that re-derives
@@ -193,10 +209,27 @@ public static class Merge
         var forcedSeparate = new HashSet<long>();
         var decided = new HashSet<long>();
         int unmatched = 0;
+        // Decisions about people, as record indices, oldest first. A record this run did not load is left out; a
+        // decision left with nothing to apply is counted.
+        var sets = new List<(long Batch, bool Separate, int[][] Persons)>();
+        var notApplied = new HashSet<long>();
+        var inConflict = new HashSet<long>();
+        int setUnmatched = 0;
         if (constraints is not null && !constraints.IsEmpty)
         {
             var byKey = new Dictionary<(string, string), int>(records.Count);
             for (int i = 0; i < records.Count; i++) byKey[(records[i].SourceSystem, records[i].SourceRecordId)] = i;
+
+            foreach (var d in constraints.SetDecisions)
+            {
+                var persons = d.Persons
+                    .Select(p => p.Select(k => byKey.TryGetValue(k, out var i) ? i : -1).Where(i => i >= 0).Distinct().Order().ToArray())
+                    .Where(p => p.Length > 0)
+                    .ToArray();
+                bool applies = d.Separate ? persons.Length >= 2 : persons.Length == 1 && persons[0].Length >= 2;
+                if (applies) sets.Add((d.BatchId, d.Separate, persons));
+                else { setUnmatched++; notApplied.Add(d.BatchId); }
+            }
 
             foreach (var pairKey in constraints.DecidedPairKeys)
             {
@@ -215,13 +248,16 @@ public static class Merge
         // Flags.ConflictAwareClustering: the walk only COLLECTS auto-merge edges and the matcher's own
         // "two people" verdicts; the unions happen after it, strongest edge first, refusing any union
         // that would join a cannot-link pair. Off, the walk unions in place exactly as before.
-        bool conflictAware = Flags.ConflictAwareClustering;
+        // A steward decision that people are different needs the same path, with or without the option: the
+        // matcher's own verdicts become cannot-links only under the option, the steward's always.
+        bool matcherCannotLink = Flags.ConflictAwareClustering;
+        bool conflictAware = matcherCannotLink || sets.Any(x => x.Separate);
         var deferred = conflictAware ? new List<(int A, int B, double Score, MatchFlags Flags)>() : null;
         var cannotLink = conflictAware ? new Dictionary<int, List<int>>() : null;
         int cannotLinkPairs = 0;
         // A steward's "different" is the strongest such verdict: under the option it also keeps the
         // pair from being chained together through third records, not only off this one edge.
-        if (cannotLink is not null)
+        if (matcherCannotLink)
             foreach (var packed in forcedSeparate.OrderBy(p => p))
                 AddCannotLink((int)(packed >> 32), (int)(uint)packed);
 
@@ -291,7 +327,7 @@ public static class Merge
                         relationshipPairs.Add((a, b, cats));
                 }
 
-                if (cannotLink is not null && (flags & CannotLinkFlags) != 0) AddCannotLink(a, b);
+                if (matcherCannotLink && (flags & CannotLinkFlags) != 0) AddCannotLink(a, b);
 
                 if (s >= mergeThreshold)
                 {
@@ -320,13 +356,37 @@ public static class Merge
         // matcher's constraints, and the constrained edges then see the clusters it made.
         foreach (var (a, b) in forcedMerge) if (uf.Union(a, b)) edges++;
 
-        int blocked = deferred is null ? 0 : UnionWithCannotLink(uf, deferred, cannotLink!, mergeEdges, ref edges);
+        // Decisions about people, oldest first, after the pair verdicts and before the constrained edges. A decision
+        // that an older one contradicts (a "same" that would join people kept apart, a "different" between records
+        // already joined) is not applied, and counted.
+        var apart = sets.Count > 0 ? new PeopleApart() : null;
+        var joinedByReviewer = new List<int[]>();
+        int setsApplied = 0, setConflicts = 0;
+        // A steward's pair verdict "different" holds against a later "same person" too.
+        var pairApart = forcedSeparate.Select(p => ((int)(p >> 32), (int)(uint)p)).ToList();
+        foreach (var (batch, separate, persons) in sets)
+        {
+            bool ok = separate ? apart!.TryKeepApart(uf, persons) : apart!.TryJoin(uf, persons[0], pairApart, ref edges);
+            if (!ok) { setConflicts++; notApplied.Add(batch); inConflict.Add(batch); continue; }
+            setsApplied++;
+            if (!separate) joinedByReviewer.Add(persons[0]);
+        }
+
+        int blocked = deferred is null ? 0 : UnionWithCannotLink(uf, deferred, cannotLink!, mergeEdges, ref edges, apart);
 
         // A pair judged [0.80,0.90) can still land in the SAME identity via other edges
         // (transitive auto-merge) — that is a settled question, not steward work. Filter when
         // the union-find is final (adversarial review 2026-07-19 measured 32% of the raw band
-        // already-merged on a full tenant corpus).
-        steward.RemoveAll(p => uf.Find(p.Item1) == uf.Find(p.Item2));
+        // already-merged on a full tenant corpus). A pair whose two customers a steward kept apart is settled too.
+        int heldApart = 0;
+        steward.RemoveAll(p =>
+        {
+            int ra = uf.Find(p.Item1), rb = uf.Find(p.Item2);
+            if (ra == rb) return true;
+            if (apart is null || !apart.Apart(ra, rb)) return false;
+            heldApart++;
+            return true;
+        });
 
         long[]? recordReasons = null;
         if (relationshipPairs is not null)
@@ -342,6 +402,7 @@ public static class Merge
                 Mark(e.A, r); Mark(e.B, r);
             }
             foreach (var (a, b) in forcedMerge) { Mark(a, GoldenReason.MergedByReviewer); Mark(b, GoldenReason.MergedByReviewer); }
+            foreach (var joined in joinedByReviewer) foreach (var i in joined) Mark(i, GoldenReason.MergedByReviewer);
             foreach (var (a, b, _) in steward) { Mark(a, GoldenReason.NeedsReview); Mark(b, GoldenReason.NeedsReview); }
             foreach (var (a, b, cats) in relationshipPairs)
             {
@@ -365,8 +426,15 @@ public static class Merge
             StewardPairs = steward,
             StewardForcedEdges = forcedMerge.Count,
             StewardVetoedEdges = vetoed,
-            StewardSuppressedPairs = suppressed,
+            StewardSuppressedPairs = suppressed + heldApart,
             StewardUnmatchedConstraints = unmatched,
+            StewardSetsApplied = setsApplied,
+            StewardSetConflicts = setConflicts,
+            StewardSetUnmatched = setUnmatched,
+            StewardHeldApartPairs = heldApart,
+            StewardBatchesNotApplied = notApplied,
+            StewardBatchesInConflict = inConflict,
+            StewardDecisionsLoadedUpTo = constraints?.LoadedUpTo,
             CannotLinkPairs = cannotLinkPairs,
             ConflictBlockedEdges = blocked,
             AutoMergeEdgeList = mergeEdges,
@@ -397,7 +465,7 @@ public static class Merge
     /// strongest edge points at, and the relatives stay apart.
     /// </summary>
     private static int UnionWithCannotLink(UnionFind uf, List<(int A, int B, double Score, MatchFlags Flags)> edges,
-        Dictionary<int, List<int>> cannotLink, List<MergeEdge> mergeEdges, ref long edgeCount)
+        Dictionary<int, List<int>> cannotLink, List<MergeEdge> mergeEdges, ref long edgeCount, PeopleApart? apart = null)
     {
         edges.Sort((x, y) =>
         {
@@ -420,11 +488,12 @@ public static class Merge
             int ra = uf.Find(a), rb = uf.Find(b);
             if (ra != rb)
             {
-                if (Conflicts(ra, rb)) { blocked++; continue; }
+                if (Conflicts(ra, rb) || (apart is not null && apart.Apart(ra, rb))) { blocked++; continue; }
                 uf.Union(a, b);
                 int root = uf.Find(a), other = root == ra ? rb : ra;
                 if (constrained.Remove(other, out var moved))
                     (constrained.TryGetValue(root, out var l) ? l : constrained[root] = []).AddRange(moved);
+                apart?.Moved(root, other);
             }
             edgeCount++;
             mergeEdges.Add(new MergeEdge(a, b, (float)s, f));
@@ -441,6 +510,84 @@ public static class Merge
                 foreach (var p in cannotLink[m])
                     if (uf.Find(p) == otherRoot) return true;
             return false;
+        }
+    }
+
+    /// <summary>
+    /// The steward decisions that people are different, kept per current cluster while clusters are joined. Each such
+    /// decision gives each of its people a mark; a cluster holds the marks of its records, and two clusters that hold
+    /// different people of one decision are never joined. So a decision about a set of records costs one mark per
+    /// cluster, not a constraint per record pair, and it holds through any chain of records.
+    /// </summary>
+    internal sealed class PeopleApart
+    {
+        // Per current root: decision mark -> person.
+        private readonly Dictionary<int, Dictionary<int, int>> _byRoot = [];
+        private int _next;
+
+        /// <summary>Keep the given people apart from now on. False, and nothing kept, when two of them already share a
+        /// cluster.</summary>
+        public bool TryKeepApart(UnionFind uf, int[][] persons)
+        {
+            var owner = new Dictionary<int, int>();
+            for (int p = 0; p < persons.Length; p++)
+                foreach (var r in persons[p])
+                {
+                    int root = uf.Find(r);
+                    if (owner.TryGetValue(root, out var q) && q != p) return false;
+                    owner[root] = p;
+                }
+            int mark = _next++;
+            foreach (var (root, p) in owner)
+                (_byRoot.TryGetValue(root, out var marks) ? marks : _byRoot[root] = [])[mark] = p;
+            return true;
+        }
+
+        /// <summary>Join the clusters of <paramref name="records"/>. False, and nothing joined, when that would put two
+        /// people of one decision into one cluster, or the two records of a pair in <paramref name="pairsApart"/>.</summary>
+        public bool TryJoin(UnionFind uf, int[] records, IReadOnlyList<(int A, int B)> pairsApart, ref long edges)
+        {
+            var roots = records.Select(uf.Find).ToHashSet();
+            foreach (var (a, b) in pairsApart)
+                if (roots.Contains(uf.Find(a)) && roots.Contains(uf.Find(b)) && uf.Find(a) != uf.Find(b)) return false;
+            var seen = new Dictionary<int, int>();
+            foreach (var root in roots)
+                if (_byRoot.TryGetValue(root, out var marks))
+                    foreach (var (mark, p) in marks)
+                    {
+                        if (seen.TryGetValue(mark, out var q) && q != p) return false;
+                        seen[mark] = p;
+                    }
+            for (int i = 1; i < records.Length; i++)
+            {
+                int ra = uf.Find(records[0]), rb = uf.Find(records[i]);
+                if (ra == rb) continue;
+                uf.Union(ra, rb); edges++;
+                int root = uf.Find(ra);
+                Moved(root, root == ra ? rb : ra);
+            }
+            return true;
+        }
+
+        /// <summary>True when the clusters <paramref name="ra"/> and <paramref name="rb"/> (current roots) hold
+        /// different people of one decision.</summary>
+        public bool Apart(int ra, int rb)
+        {
+            if (!_byRoot.TryGetValue(ra, out var la) || !_byRoot.TryGetValue(rb, out var lb)) return false;
+            var (small, large) = la.Count <= lb.Count ? (la, lb) : (lb, la);
+            foreach (var (mark, p) in small)
+                if (large.TryGetValue(mark, out var q) && q != p) return true;
+            return false;
+        }
+
+        /// <summary>The cluster <paramref name="other"/> was joined into <paramref name="root"/>: its marks move.</summary>
+        public void Moved(int root, int other)
+        {
+            if (root == other || !_byRoot.Remove(other, out var moved)) return;
+            if (!_byRoot.TryGetValue(root, out var into)) { _byRoot[root] = moved; return; }
+            if (into.Count < moved.Count) (into, moved) = (moved, into);
+            foreach (var (mark, p) in moved) into[mark] = p;
+            _byRoot[root] = into;
         }
     }
 
