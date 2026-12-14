@@ -66,6 +66,20 @@ export const getFormMappers = (extraMappers: Record<string, (prop: any) => any> 
 
   message: ({ props }) => <form-text-area key={props?.name} {...props} />,
 
+  text: ({ props }) => <form-input key={props?.name} {...props} type={props?.inputType} inputProps={{ autocomplete: props?.autocomplete, ...props?.inputProps }} />,
+
+  textarea: ({ props }) => <form-text-area key={props?.name} {...props} />,
+
+  select: ({ language, props }) => {
+    const fetcher: FormSelectFetcher = async () =>
+      (Array.isArray(props?.options) ? props.options : []).map(option => ({
+        value: `${option?.value ?? ''}`,
+        label: option?.[language] || option?.en || `${option?.value ?? ''}`,
+      }));
+
+    return <form-select key={props?.name} {...props} fetcher={fetcher} language={language} />;
+  },
+
   file: ({ props }) => <form-file key={props?.name} {...props} />,
 
   vin: ({ props }) => <form-vin-input key={props?.name} {...props} />,

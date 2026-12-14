@@ -45,6 +45,7 @@ export class FormPhoneNumber implements FormElement {
   @State() externalRequired: boolean = false;
 
   private inputRef: HTMLInputElement;
+  private errorId = `form-error-${Math.random().toString(36).slice(2, 10)}`;
 
   async componentWillLoad() {
     this.onDefaultValueChange();
@@ -271,6 +272,8 @@ export class FormPhoneNumber implements FormElement {
                 defaultValue={this.defaultValue}
                 part={cn(`${this.name}-input form-input`, { [`${this.name}-input-with-country form-input-with-country`]: hasMultipleCountries })}
                 placeholder={placeholder || meta?.placeholder}
+                aria-invalid={isError ? 'true' : undefined}
+                aria-describedby={isError ? this.errorId : undefined}
                 style={{ ...(this.prefixWidth ? { ['paddingLeft']: `${this.prefixWidth}px` } : {}) }}
                 class={cn('form-input-style', part, {
                   'form-input-error-style': isError,
@@ -278,7 +281,7 @@ export class FormPhoneNumber implements FormElement {
               />
             </div>
           </div>
-          <FormErrorMessage name={this.name} isError={isError} errorMessage={errorTextMessage} />
+          <FormErrorMessage id={this.errorId} name={this.name} isError={isError} errorMessage={errorTextMessage} />
         </label>
       </Host>
     );

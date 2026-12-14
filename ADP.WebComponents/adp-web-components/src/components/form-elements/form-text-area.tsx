@@ -28,6 +28,7 @@ export class FormTextArea implements FormElement {
   @Element() el!: HTMLElement;
 
   private inputRef: HTMLInputElement;
+  private errorId = `form-error-${Math.random().toString(36).slice(2, 10)}`;
 
   async componentWillLoad() {
     this.form.subscribe(this.name, this);
@@ -76,6 +77,8 @@ export class FormTextArea implements FormElement {
               name={this.name}
               disabled={isDisabled}
               placeholder={placeholder}
+              aria-invalid={isError ? 'true' : undefined}
+              aria-describedby={isError ? this.errorId : undefined}
               part={`${this.name}-textarea form-input-textarea`}
               class={cn('form-input-style form-input-textarea-style', partKeyPrefix + this.name, {
                 'form-input-error-style': isError,
@@ -85,7 +88,7 @@ export class FormTextArea implements FormElement {
             </textarea>
           </div>
           <div class="-mt-1">
-            <FormErrorMessage name={this.name} isError={isError} errorMessage={errorTextMessage} />
+            <FormErrorMessage id={this.errorId} name={this.name} isError={isError} errorMessage={errorTextMessage} />
           </div>
         </label>
       </Host>
