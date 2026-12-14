@@ -36,7 +36,7 @@ export class FormHook<T> {
     this.context = context;
     this.schemaObject = schemaObject;
     this.basicSchemaObject = schemaObject;
-    this.formController = { onSubmit: this.onSubmit, onInput: this.onInput };
+    this.formController = { onSubmit: this.onSubmit, onInput: this.onInput, onFocusout: this.onFocusOut };
     if (formStateOptions?.validationType) this.validationType = formStateOptions.validationType;
     this.requiredContext = this.getRequiredContext();
   }
@@ -68,20 +68,28 @@ export class FormHook<T> {
       }
     }
 
-    if (!this.schemaObject?.fields?.[formName] && this.isMarkedRequired(formName)) {
+    if (!this.schemaObject?.fields?.[formName]) {
+      const { minLength, pattern } = this.structureNode(formName);
+      const isRequired = this.isMarkedRequired(formName);
+      let schema = mixed();
+
       // The booking pickers render no named input, so their value is read from the element.
-      this.schemaObject = this.schemaObject.shape({
-        [formName]: mixed().test('required', `${formName}-require`, value => !!(value || formElement.getValue?.())),
-      });
+      if (isRequired) schema = schema.test('required', `${formName}-require`, value => !!(value || formElement.getValue?.()));
+
+      if (minLength || pattern)
+        schema = schema.test(`${formName}-format`, `${formName}-format`, value => {
+          const text = `${value ?? ''}`.trim();
+          return !text || ((!minLength || text.length >= Number(minLength)) && (!pattern || new RegExp(pattern).test(text)));
+        });
+
+      if (isRequired || minLength || pattern) this.schemaObject = this.schemaObject.shape({ [formName]: schema });
     }
   };
 
-  // Reads the structure, not the element's isRequired prop: some mappers set that prop on fields the visitor cannot fill yet.
-  private isMarkedRequired = (name: string) => {
-    const node = { ...this.findNode(name, this.context.structure), ...this.context.fields?.[name] };
+  private structureNode = (name: string) => ({ ...this.findNode(name, this.context.structure), ...this.context.fields?.[name] });
 
-    return !!(this.requiredContext[`${name}Required`] || node.isRequired);
-  };
+  // Reads the structure, not the element's isRequired prop: some mappers set that prop on fields the visitor cannot fill yet.
+  private isMarkedRequired = (name: string) => !!(this.requiredContext[`${name}Required`] || this.structureNode(name).isRequired);
 
   private findNode = (name: string, node: any) => {
     if (node?.name === name) return node;
@@ -175,6 +183,20 @@ export class FormHook<T> {
     if (this.onValuesUpdate) this.onValuesUpdate(values);
 
     this.validateForm(target.name, value);
+  };
+
+  // With data.validateOnBlur a field is checked when the visitor leaves it, and from then on as they type.
+  onFocusOut = (event: FocusEvent) => {
+    if (!this.context.structure?.data?.validateOnBlur || this.haltValidation) return;
+
+    type FieldElement = { el?: HTMLElement; isOpen?: boolean };
+    const field = this.subscribers.find(({ context }) => (context as FieldElement)?.el?.contains(event.target as Node));
+    const element = field?.context as FieldElement;
+
+    // An open list or a move inside the same field (country code to number) is not leaving it.
+    if (!element || element.isOpen || element.el.contains(event.relatedTarget as Node)) return;
+
+    this.validateInput(field.name);
   };
 
   resetFormErrorMessage = () => (this.context.errorMessage = '');

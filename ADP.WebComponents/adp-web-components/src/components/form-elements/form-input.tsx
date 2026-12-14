@@ -40,6 +40,7 @@ export class FormInput implements FormElement {
   @Element() el: HTMLElement;
 
   private inputRef: HTMLInputElement;
+  private errorId = `form-error-${Math.random().toString(36).slice(2, 10)}`;
 
   async componentWillLoad() {
     this.form.subscribe(this.name, this);
@@ -127,6 +128,8 @@ export class FormInput implements FormElement {
               defaultValue={this.formatter ? this.formatter(this.defaultValue || '') : this.defaultValue}
               part={`${this.name}-input form-input`}
               placeholder={placeholder || meta?.placeholder}
+              aria-invalid={isError ? 'true' : undefined}
+              aria-describedby={isError ? this.errorId : undefined}
               style={{
                 ...(this.prefixWidth ? { [isRtl ? 'paddingRight' : 'paddingLeft']: `${this.prefixWidth}px` } : {}),
                 ...(this.icon ? { [iconPaddingSide]: '40px' } : {}),
@@ -138,7 +141,7 @@ export class FormInput implements FormElement {
             />
             {this.icon && renderIcon()}
           </div>
-          <FormErrorMessage name={this.name} isError={isError} errorMessage={errorTextMessage} />
+          <FormErrorMessage id={this.errorId} name={this.name} isError={isError} errorMessage={errorTextMessage} />
         </label>
       </Host>
     );

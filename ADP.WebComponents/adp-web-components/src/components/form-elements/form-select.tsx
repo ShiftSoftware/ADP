@@ -50,6 +50,22 @@ export class FormSelect implements FormElement {
   @Element() el!: HTMLElement;
 
   private abortController: AbortController;
+  private errorId = `form-error-${Math.random().toString(36).slice(2, 10)}`;
+
+  // The focusable input belongs to shift-select, which knows nothing of the form's errors.
+  componentDidRender() {
+    const input = this.el.querySelector('input.form-input-select');
+    const { isError } = this.form.getInputState(this.name);
+
+    if (!input) return;
+    if (isError) {
+      input.setAttribute('aria-invalid', 'true');
+      input.setAttribute('aria-describedby', this.errorId);
+    } else {
+      input.removeAttribute('aria-invalid');
+      input.removeAttribute('aria-describedby');
+    }
+  }
 
   @Watch('language')
   async changeLanguage() {
@@ -194,7 +210,7 @@ export class FormSelect implements FormElement {
             <form-shadow-input name={this.name} form={this.form} value={this.selectedValue} />
           </shift-select>
 
-          <FormErrorMessage name={this.name} isError={isError} errorMessage={errorTextMessage} />
+          <FormErrorMessage id={this.errorId} name={this.name} isError={isError} errorMessage={errorTextMessage} />
         </label>
       </Host>
     );
