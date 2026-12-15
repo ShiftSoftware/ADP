@@ -399,17 +399,49 @@ public sealed class SnapshotAgentLoop : IDisposable
         var cycleStartedAt = DateTime.UtcNow;
         var cycleId = $"{bootId}-{Interlocked.Increment(ref cycleSequence):D6}";
 
+        var gcPauseAtStart = GC.GetTotalPauseDuration();
+        var gen2AtStart = GC.CollectionCount(2);
+
         WriteGateLease? gate = null;
         if (options.WriteGate is not null)
         {
-            gate = await SnapshotWriteGate.TryAcquireAsync(options.WriteGate, cancellationToken);
+            try
+            {
+                gate = await SnapshotWriteGate.TryAcquireAsync(options.WriteGate, cancellationToken);
+            }
+            catch (SnapshotWriteGateRecoveryRequiredException exception)
+            {
+                // A stuck marker gets its own outcome, so the run log never reads as a normal deploy
+                // overlap. Only when a store is open: a process that has just started opens its store
+                // under the gate, so it cannot record this; a monitor that reads the gate covers it.
+                var outcome = exception.Kind is SnapshotWriteGateFailureKind.UncleanTakeover
+                    or SnapshotWriteGateFailureKind.LegacyMarkerNeedsInitialization
+                    ? "RecoveryRequired"
+                    : "GateError";
+                var recorded = exception.RecordedHolderId is null
+                    ? ""
+                    : $"Marker holder {exception.RecordedHolderId}, written {exception.RecordedAtUtc:O}. ";
+                RecordCycle(cycleId, cycleStartedAt, outcome, coldStart: false, due.Count,
+                    [], 0, 0, [], publish: null, error: recorded + exception.Message);
+                FlushRunLogIfDueOutsideTheGate(cancellationToken);
+                throw;
+            }
+
             if (gate is null)
             {
                 Emit(SnapshotAgentEventLevel.Warning,
                     "Write gate held elsewhere — skipping this cycle (normal during deploy overlap).");
                 RecordCycle(cycleId, cycleStartedAt, "GateUnavailable", coldStart: false, due.Count,
                     [], 0, 0, [], publish: null, error: null);
+                FlushRunLogIfDueOutsideTheGate(cancellationToken);
                 return SnapshotAgentCycle.GateUnavailable;
+            }
+
+            if (gate.Recovered)
+            {
+                Emit(SnapshotAgentEventLevel.Warning,
+                    "Write gate taken back: this process's previous holder finished its work, but its hand-off " +
+                    "did not confirm the clean marker (most likely a pause of the whole process).");
             }
         }
 
@@ -422,6 +454,7 @@ public sealed class SnapshotAgentLoop : IDisposable
         var ingestPeakWidth = 0;
         SnapshotPublishResult? publish = null;
         IReadOnlyList<SnapshotAgentScopedPublishRun> scopedPublishes = [];
+        var ran = false;
 
         try
         {
@@ -614,6 +647,7 @@ public sealed class SnapshotAgentLoop : IDisposable
             // This cycle's facts, written before the run log flushes so the flush can carry them.
             RecordCycle(cycleId, cycleStartedAt, "Ran", coldStart, due.Count, sourceRuns,
                 ingestFetchedAhead, ingestPeakWidth, pumpRuns, publish, error: null);
+            ran = true;
 
             // The run log, on its own clock and on this thread. It reads the run tables this cycle
             // just wrote, which is why it lives here and nowhere else: the store is single-connection
@@ -647,9 +681,69 @@ public sealed class SnapshotAgentLoop : IDisposable
         }
         finally
         {
-            if (gate is not null)
-                await gate.DisposeAsync();
+            try
+            {
+                if (gate is not null)
+                {
+                    // Every send and publish of a cycle that ran was awaited to its end, so nothing of
+                    // it is still on its way. The gate itself refuses this when the lease was lost.
+                    if (ran)
+                        gate.ConfirmWorkStopped();
+                    await gate.DisposeAsync();
+                }
+            }
+            finally
+            {
+                RecordCycleEnd(cycleId, gate, gcPauseAtStart, gen2AtStart);
+            }
         }
+    }
+
+    /// <summary>
+    /// Adds to the cycle's row what is only known after the gate's hand-off: whether the gate was
+    /// taken back, how the hand-off ended and how long it took, and how much the process paused for
+    /// garbage collection during the cycle. A long hand-off that follows a long pause points at the
+    /// process, not at storage. Contained, like <see cref="RecordCycle"/>.
+    /// </summary>
+    private void RecordCycleEnd(string cycleId, WriteGateLease? gate, TimeSpan gcPauseAtStart, int gen2AtStart)
+    {
+        if (store is null)
+            return;
+
+        try
+        {
+            store.Execute(
+                """
+                UPDATE meta.CycleRuns
+                SET "GateRecovered" = ?, "HandoffMs" = ?, "HandoffOutcome" = ?, "GcPauseMs" = ?,
+                    "Gen2Collections" = ?, "ManagedHeapMb" = ?, "WorkingSetMb" = ?
+                WHERE "CycleId" = ?
+                """,
+                gate?.Recovered,
+                gate?.Handoff?.Duration.TotalMilliseconds,
+                gate?.Handoff?.Outcome.ToString(),
+                (GC.GetTotalPauseDuration() - gcPauseAtStart).TotalMilliseconds,
+                GC.CollectionCount(2) - gen2AtStart,
+                GC.GetTotalMemory(forceFullCollection: false) / (1024.0 * 1024.0),
+                Environment.WorkingSet / (1024.0 * 1024.0),
+                cycleId);
+        }
+        catch (Exception exception)
+        {
+            Emit(SnapshotAgentEventLevel.Warning,
+                $"The hand-off and pause facts of cycle {cycleId} could not be added to meta.CycleRuns.",
+                exception: exception);
+        }
+    }
+
+    /// <summary>
+    /// The run log after a cycle that did not pass the gate, on the usual cadence, so blob storage
+    /// shows a stall while it lasts. Run-log files belong to this boot, so no gate is needed.
+    /// </summary>
+    private void FlushRunLogIfDueOutsideTheGate(CancellationToken cancellationToken)
+    {
+        if (!cancellationToken.IsCancellationRequested)
+            FlushRunLogIfDue();
     }
 
     /// <summary>

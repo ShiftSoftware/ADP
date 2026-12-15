@@ -189,7 +189,7 @@ public class SnapshotWriteGateTests
         Assert.Contains("existing empty legacy marker", exception.Message, StringComparison.Ordinal);
         Assert.Contains("mixed-version rollout", exception.Message, StringComparison.Ordinal);
         Assert.Equal(0, session.WriteCount);
-        Assert.Equal(0, session.ReleaseCount);
+        Assert.Equal(1, session.ReleaseCount); // the read-only lease is released, so the operator can initialize at once
     }
 
     [Fact]
@@ -294,7 +294,7 @@ public class SnapshotWriteGateTests
     }
 
     [Fact]
-    public async Task FreshEmptyMarker_ETagMismatch_RefusesBootstrapWithoutWorkOrRelease()
+    public async Task FreshEmptyMarker_ETagMismatch_RefusesBootstrapWithoutWork_AndReleasesTheReadLease()
     {
         var session = new FakeLeaseSession(BinaryData.FromString(""));
         var options = Options($"gate-{Guid.NewGuid():N}");
@@ -314,11 +314,11 @@ public class SnapshotWriteGateTests
 
         Assert.Equal(0, successorWorkCount);
         Assert.Equal(0, session.WriteCount);
-        Assert.Equal(0, session.ReleaseCount);
+        Assert.Equal(1, session.ReleaseCount);
     }
 
     [Fact]
-    public async Task ExistingActiveMarker_RefusesUncleanTakeover_WithoutReleaseOrRewrite()
+    public async Task ExistingActiveMarker_RefusesUncleanTakeover_ReleasesTheReadLease_WithoutRewrite()
     {
         var recordedAt = DateTimeOffset.Parse("2026-08-03T00:00:00Z");
         var session = new FakeLeaseSession(WriteGateMarkerCodec.Active("prior-holder", recordedAt));
@@ -336,8 +336,9 @@ public class SnapshotWriteGateTests
         Assert.Equal("prior-holder", exception.RecordedHolderId);
         Assert.Equal(recordedAt, exception.RecordedAtUtc);
         Assert.Contains("reconcile Cosmos and local state", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(SnapshotWriteGateFailureKind.UncleanTakeover, exception.Kind);
         Assert.Equal(0, session.WriteCount);
-        Assert.Equal(0, session.ReleaseCount);
+        Assert.Equal(1, session.ReleaseCount);
     }
 
     [Theory]
@@ -603,6 +604,466 @@ public class SnapshotWriteGateTests
         Assert.Equal(0, successorLocalMutations);
     }
 
+    // ---- Taking back a gate that this process's own holder left active ---------------------------
+
+    private static Task<WriteGateLease> ActivateAsync(
+        FakeLeaseSession session, SnapshotWriteGateOptions options, bool fresh = false) =>
+        SnapshotWriteGate.ActivateAcquiredLeaseAsync(
+            session,
+            options,
+            options.TimeProvider.GetTimestamp(),
+            freshEmptyMarkerETag: fresh ? session.ETag : null,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+    /// <summary>The holder confirms its work, then its clean-marker write fails.</summary>
+    private static async Task<SnapshotWriteGateRecoveryRequiredException> FailHandoffAsync(
+        WriteGateLease lease, FakeLeaseSession session, bool confirm = true)
+    {
+        if (confirm)
+            Assert.True(lease.ConfirmWorkStopped());
+        session.FailWriteNumber = session.WriteCount + 1;
+        var failure = await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(
+            async () => await lease.DisposeAsync());
+        session.FailWriteNumber = null;
+        Assert.Equal(SnapshotWriteGateFailureKind.HandoffFailed, failure.Kind);
+        return failure;
+    }
+
+    private static string? HolderOf(FakeLeaseSession session) => WriteGateMarkerCodec.Parse(session.Content).HolderId;
+
+    [Fact]
+    public async Task ConfirmedWork_FailedCleanWrite_NextAcquireInTheSameProcessTakesTheGateBack()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString(""));
+        var options = Options($"gate-{Guid.NewGuid():N}");
+        var first = await ActivateAsync(session, options, fresh: true);
+        var firstHolder = HolderOf(session);
+
+        await FailHandoffAsync(first, session);
+        Assert.Equal(WriteGateHandoffOutcome.CleanMarkerWriteFailed, first.Handoff!.Outcome);
+        Assert.Equal(WriteGateMarkerState.Active, WriteGateMarkerCodec.Parse(session.Content).State);
+
+        var second = await ActivateAsync(session, options);
+
+        Assert.True(second.Recovered);
+        Assert.Equal(WriteGateMarkerState.Active, WriteGateMarkerCodec.Parse(session.Content).State);
+        Assert.NotEqual(firstHolder, HolderOf(session));
+        await second.DisposeAsync();
+        Assert.Equal(WriteGateHandoffOutcome.Clean, second.Handoff!.Outcome);
+        Assert.Equal(WriteGateMarkerState.Clean, WriteGateMarkerCodec.Parse(session.Content).State);
+        Assert.Null(WriteGateSelfRecovery.Find(WriteGateSelfRecovery.KeyFor(options)));
+    }
+
+    [Fact]
+    public async Task ConfirmedWork_RenewalLoopThatDoesNotStop_IsTakenBack()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString("")) { BlockRenewalIgnoringCancellation = true };
+        var options = new SnapshotWriteGateOptions
+        {
+            ConnectionString = DevelopmentStorage,
+            GateName = $"gate-{Guid.NewGuid():N}",
+            LeaseDuration = TimeSpan.FromSeconds(15),
+            RenewInterval = TimeSpan.FromMilliseconds(20),
+            HandoffOperationTimeout = TimeSpan.FromMilliseconds(100),
+        };
+        var first = await ActivateAsync(session, options, fresh: true);
+        await session.RenewalEntered.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+        Assert.True(first.ConfirmWorkStopped());
+
+        await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(async () => await first.DisposeAsync());
+        Assert.Equal(WriteGateHandoffOutcome.RenewalLoopDidNotStop, first.Handoff!.Outcome);
+        session.BlockRenewalIgnoringCancellation = false;
+        session.CompleteBlockedRenewal();
+
+        var second = await ActivateAsync(session, options);
+        Assert.True(second.Recovered);
+        await second.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task ConfirmedWork_FinalRenewalThatHangs_IsTakenBack()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString(""));
+        var options = OptionsWithShortHandoff();
+        var first = await ActivateAsync(session, options, fresh: true);
+        Assert.True(first.ConfirmWorkStopped());
+        session.BlockRenewalIgnoringCancellation = true;
+
+        await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(async () => await first.DisposeAsync());
+        Assert.Equal(WriteGateHandoffOutcome.FinalRenewalFailed, first.Handoff!.Outcome);
+        session.BlockRenewalIgnoringCancellation = false;
+        session.CompleteBlockedRenewal();
+
+        var second = await ActivateAsync(session, options);
+        Assert.True(second.Recovered);
+        await second.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task LeaseLostAfterTheWorkWasConfirmed_IsTakenBack()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString(""));
+        var options = Options($"gate-{Guid.NewGuid():N}", renewInterval: TimeSpan.FromMilliseconds(20));
+        var first = await ActivateAsync(session, options, fresh: true);
+        Assert.True(first.ConfirmWorkStopped());
+        session.FailRenewal = true;
+        await WaitUntilAsync(() => first.LostToken.IsCancellationRequested);
+
+        await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(async () => await first.DisposeAsync());
+        Assert.Equal(WriteGateHandoffOutcome.LeaseLost, first.Handoff!.Outcome);
+        session.FailRenewal = false;
+
+        var second = await ActivateAsync(session, options);
+        Assert.True(second.Recovered);
+        await second.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task LeaseLostBeforeTheWorkWasConfirmed_RefusesConfirmation_AndStaysRefused()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString(""));
+        var options = Options($"gate-{Guid.NewGuid():N}", renewInterval: TimeSpan.FromMilliseconds(20));
+        var first = await ActivateAsync(session, options, fresh: true);
+        session.FailRenewal = true;
+        await WaitUntilAsync(() => first.LostToken.IsCancellationRequested);
+
+        Assert.False(first.ConfirmWorkStopped());
+        await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(async () => await first.DisposeAsync());
+        session.FailRenewal = false;
+
+        var refusal = await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(() => ActivateAsync(session, options));
+        Assert.Equal(SnapshotWriteGateFailureKind.UncleanTakeover, refusal.Kind);
+    }
+
+    [Fact]
+    public async Task UnconfirmedWork_FailedHandoff_StaysRefused()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString(""));
+        var options = Options($"gate-{Guid.NewGuid():N}");
+        var first = await ActivateAsync(session, options, fresh: true);
+
+        await FailHandoffAsync(first, session, confirm: false);
+
+        var refusal = await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(() => ActivateAsync(session, options));
+        Assert.Equal(SnapshotWriteGateFailureKind.UncleanTakeover, refusal.Kind);
+        Assert.Equal(1, session.ReleaseCount);
+    }
+
+    [Fact]
+    public async Task AnotherHolderWroteTheMarkerSince_IsRefused()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString(""));
+        var options = Options($"gate-{Guid.NewGuid():N}");
+        await FailHandoffAsync(await ActivateAsync(session, options, fresh: true), session);
+        await session.WriteMarkerAsync(
+            WriteGateMarkerCodec.Active("another-process", DateTimeOffset.UtcNow),
+            session.ETag,
+            TestContext.Current.CancellationToken);
+
+        var refusal = await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(() => ActivateAsync(session, options));
+        Assert.Equal("another-process", refusal.RecordedHolderId);
+        Assert.Null(WriteGateSelfRecovery.Find(WriteGateSelfRecovery.KeyFor(options)));
+    }
+
+    [Fact]
+    public async Task SameHolderId_ButTheMarkerWasRewrittenSince_IsRefused()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString(""));
+        var options = Options($"gate-{Guid.NewGuid():N}");
+        await FailHandoffAsync(await ActivateAsync(session, options, fresh: true), session);
+        await session.WriteMarkerAsync(session.Content, session.ETag, TestContext.Current.CancellationToken);
+
+        await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(() => ActivateAsync(session, options));
+    }
+
+    [Fact]
+    public async Task AProcessWithoutTheRecord_IsRefused()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString(""));
+        var options = Options($"gate-{Guid.NewGuid():N}");
+        await FailHandoffAsync(await ActivateAsync(session, options, fresh: true), session);
+        WriteGateSelfRecovery.Forget(WriteGateSelfRecovery.KeyFor(options)); // what a restart does
+
+        await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(() => ActivateAsync(session, options));
+    }
+
+    [Fact]
+    public async Task TakingBack_IsSwitchedOffByZero()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString(""));
+        var options = new SnapshotWriteGateOptions
+        {
+            ConnectionString = DevelopmentStorage,
+            GateName = $"gate-{Guid.NewGuid():N}",
+            LeaseDuration = TimeSpan.FromSeconds(15),
+            RenewInterval = TimeSpan.FromSeconds(5),
+            MaxSelfRecoveriesInARow = 0,
+        };
+        await FailHandoffAsync(await ActivateAsync(session, options, fresh: true), session);
+
+        await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(() => ActivateAsync(session, options));
+    }
+
+    [Fact]
+    public async Task TakingBack_StopsAfterThreeInARow()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString(""));
+        var options = Options($"gate-{Guid.NewGuid():N}");
+        var lease = await ActivateAsync(session, options, fresh: true);
+
+        for (var takeBack = 1; takeBack <= 3; takeBack++)
+        {
+            await FailHandoffAsync(lease, session);
+            lease = await ActivateAsync(session, options);
+            Assert.True(lease.Recovered, $"take-back {takeBack}");
+        }
+
+        await FailHandoffAsync(lease, session);
+        var refusal = await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(() => ActivateAsync(session, options));
+        Assert.Contains("3 time(s) in a row", refusal.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ACleanHandoff_StartsTheCountAgain()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString(""));
+        var options = Options($"gate-{Guid.NewGuid():N}");
+        var lease = await ActivateAsync(session, options, fresh: true);
+        for (var takeBack = 1; takeBack <= 3; takeBack++)
+        {
+            await FailHandoffAsync(lease, session);
+            lease = await ActivateAsync(session, options);
+        }
+
+        await lease.DisposeAsync(); // clean
+        lease = await ActivateAsync(session, options);
+        await FailHandoffAsync(lease, session);
+
+        var again = await ActivateAsync(session, options);
+        Assert.True(again.Recovered);
+        await again.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task LateCleanWrite_ThatLandsBeforeTheNextAcquire_LeavesAnOrdinaryCleanGate()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString(""));
+        var options = OptionsWithShortHandoff();
+        var first = await ActivateAsync(session, options, fresh: true);
+        Assert.True(first.ConfirmWorkStopped());
+        session.BlockWriteNumber = 2;
+
+        await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(async () => await first.DisposeAsync());
+        session.CompleteBlockedWrite();
+        await WaitUntilAsync(() => WriteGateMarkerCodec.Parse(session.Content).State == WriteGateMarkerState.Clean);
+
+        var second = await ActivateAsync(session, options);
+        Assert.False(second.Recovered);
+        await second.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task LateCleanWrite_ThatArrivesAfterTheTakeBack_IsRefused()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString(""));
+        var options = OptionsWithShortHandoff();
+        var first = await ActivateAsync(session, options, fresh: true);
+        Assert.True(first.ConfirmWorkStopped());
+        session.BlockWriteNumber = 2;
+        await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(async () => await first.DisposeAsync());
+
+        var second = await ActivateAsync(session, options);
+        Assert.True(second.Recovered);
+        var takenBackBy = HolderOf(session);
+
+        // The late write still carries the old ETag. The fake refuses it the way the service does
+        // (and on the service its old lease id is refused as well), so the marker stays as it is.
+        session.CompleteBlockedWrite();
+        await Task.Delay(200, TestContext.Current.CancellationToken);
+
+        Assert.Equal(WriteGateMarkerState.Active, WriteGateMarkerCodec.Parse(session.Content).State);
+        Assert.Equal(takenBackBy, HolderOf(session));
+        await second.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task UnconfirmedActiveWrite_ThatLanded_IsAcceptedOnItsHolderIdAlone_AndIsNotATakeBack()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString("")) { FailAfterWriteNumber = 1 };
+        var options = Options($"gate-{Guid.NewGuid():N}");
+
+        var unconfirmed = await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(
+            () => ActivateAsync(session, options, fresh: true));
+        Assert.Equal(SnapshotWriteGateFailureKind.ActiveMarkerUnconfirmed, unconfirmed.Kind);
+        Assert.Equal(WriteGateMarkerState.Active, WriteGateMarkerCodec.Parse(session.Content).State);
+
+        var next = await ActivateAsync(session, options);
+        Assert.False(next.Recovered); // a storage error, not a pause
+        await next.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task UnconfirmedTakeBackWrite_ThatLanded_IsAcceptedOnItsHolderIdAlone()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString(""));
+        var options = Options($"gate-{Guid.NewGuid():N}");
+        await FailHandoffAsync(await ActivateAsync(session, options, fresh: true), session);
+        session.FailAfterWriteNumber = session.WriteCount + 1;
+
+        await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(() => ActivateAsync(session, options));
+        session.FailAfterWriteNumber = null;
+
+        var next = await ActivateAsync(session, options);
+        Assert.True(next.Recovered);
+        await next.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task UnconfirmedTakeBackWrite_ThatDidNotLand_KeepsTheEarlierRecord()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString(""));
+        var options = Options($"gate-{Guid.NewGuid():N}");
+        await FailHandoffAsync(await ActivateAsync(session, options, fresh: true), session);
+        var stoppedHolder = HolderOf(session);
+        session.FailWriteNumber = session.WriteCount + 1;
+
+        await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(() => ActivateAsync(session, options));
+        session.FailWriteNumber = null;
+        Assert.Equal(stoppedHolder, HolderOf(session));
+
+        var next = await ActivateAsync(session, options);
+        Assert.True(next.Recovered);
+        await next.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task TwoUnconfirmedWrites_TheFirstLanded_TheSecondFailedCleanly_TheFirstIsStillAccepted()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString("")) { FailAfterWriteNumber = 1 };
+        var options = Options($"gate-{Guid.NewGuid():N}");
+        await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(() => ActivateAsync(session, options, fresh: true));
+        var landed = HolderOf(session);
+        session.FailAfterWriteNumber = null;
+        session.FailWriteNumber = session.WriteCount + 1;
+
+        var second = await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(() => ActivateAsync(session, options));
+        Assert.Equal(SnapshotWriteGateFailureKind.ActiveMarkerUnconfirmed, second.Kind);
+        Assert.Equal(landed, HolderOf(session));
+        session.FailWriteNumber = null;
+
+        var third = await ActivateAsync(session, options);
+        Assert.False(third.Recovered);
+        await third.DisposeAsync();
+        Assert.Equal(WriteGateMarkerState.Clean, WriteGateMarkerCodec.Parse(session.Content).State);
+    }
+
+    [Fact]
+    public async Task AnUnconfirmedTakeBackWrite_ThatLanded_CountsTowardTheLimit()
+    {
+        var session = new FakeLeaseSession(BinaryData.FromString(""));
+        var options = new SnapshotWriteGateOptions
+        {
+            ConnectionString = DevelopmentStorage,
+            GateName = $"gate-{Guid.NewGuid():N}",
+            LeaseDuration = TimeSpan.FromSeconds(15),
+            RenewInterval = TimeSpan.FromSeconds(5),
+            MaxSelfRecoveriesInARow = 1,
+        };
+        await FailHandoffAsync(await ActivateAsync(session, options, fresh: true), session);
+
+        // The take-back write lands, but its reply is lost.
+        session.FailAfterWriteNumber = session.WriteCount + 1;
+        await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(() => ActivateAsync(session, options));
+        session.FailAfterWriteNumber = null;
+
+        var accepted = await ActivateAsync(session, options);
+        Assert.True(accepted.Recovered); // the gate did change hands after a stop
+        await FailHandoffAsync(accepted, session);
+
+        var refusal = await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(() => ActivateAsync(session, options));
+        Assert.Contains("1 time(s) in a row", refusal.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AFailedReleaseOfTheReadLease_DoesNotReplaceTheRefusal()
+    {
+        var session = new FakeLeaseSession(WriteGateMarkerCodec.Active("prior-holder", DateTimeOffset.UtcNow))
+        {
+            FailRelease = true,
+        };
+        var options = Options($"gate-{Guid.NewGuid():N}");
+
+        var refusal = await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(() => ActivateAsync(session, options));
+
+        Assert.Equal(SnapshotWriteGateFailureKind.UncleanTakeover, refusal.Kind);
+        Assert.Equal(1, session.ReleaseCount);
+    }
+
+    [Fact]
+    public async Task HandoffLimit_DefaultsTo30Seconds_AtMostHalfTheLease()
+    {
+        var production = new SnapshotWriteGateOptions { ConnectionString = DevelopmentStorage, GateName = "g" };
+        var shortLease = Options("g");
+        var explicitLimit = OptionsWithShortHandoff();
+
+        Assert.Equal(TimeSpan.FromSeconds(30), production.HandoffOperationTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(7.5), shortLease.HandoffOperationTimeout);
+        Assert.Equal(TimeSpan.FromMilliseconds(500), explicitLimit.HandoffOperationTimeout);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => SnapshotWriteGate.TryAcquireAsync(new SnapshotWriteGateOptions
+        {
+            ConnectionString = DevelopmentStorage,
+            GateName = "g",
+            MaxSelfRecoveriesInARow = -1,
+        }, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task MarkerBlob_IsWrittenAsJson()
+    {
+        Assert.SkipWhen(!AzuriteIsRunning(), "Azurite is not running on 127.0.0.1:10000.");
+        var options = Options($"gate-{Guid.NewGuid():N}");
+        await EnsureGateContainerAsync(options, TestContext.Current.CancellationToken);
+
+        var lease = await SnapshotWriteGate.TryAcquireAsync(options, TestContext.Current.CancellationToken);
+        Assert.NotNull(lease);
+        await lease!.DisposeAsync();
+
+        var properties = await new BlobContainerClient(DevelopmentStorage, options.ContainerName)
+            .GetBlobClient(options.GateName)
+            .GetPropertiesAsync(cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal("application/json", properties.Value.ContentType);
+    }
+
+    [Fact]
+    public async Task ARefusedActiveMarker_LeavesTheBlobUnleased()
+    {
+        Assert.SkipWhen(!AzuriteIsRunning(), "Azurite is not running on 127.0.0.1:10000.");
+        var options = Options($"gate-{Guid.NewGuid():N}");
+        await EnsureGateContainerAsync(options, TestContext.Current.CancellationToken);
+        var blob = new BlobContainerClient(DevelopmentStorage, options.ContainerName).GetBlobClient(options.GateName);
+        await blob.UploadAsync(
+            WriteGateMarkerCodec.Active("crashed-holder", DateTimeOffset.UtcNow),
+            overwrite: true,
+            TestContext.Current.CancellationToken);
+
+        await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(
+            () => SnapshotWriteGate.TryAcquireAsync(options, TestContext.Current.CancellationToken));
+
+        var properties = await blob.GetPropertiesAsync(cancellationToken: TestContext.Current.CancellationToken);
+        Assert.NotEqual(LeaseState.Leased, properties.Value.LeaseState);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The condition was not reached within 5 seconds.");
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+    }
+
     private sealed class FakeLeaseSession(BinaryData initialContent) : IWriteGateLeaseSession
     {
         private int etagVersion = 1;
@@ -615,6 +1076,8 @@ public class SnapshotWriteGateTests
         public int RenewCount { get; private set; }
         public int ReleaseCount { get; private set; }
         public int? FailWriteNumber { get; set; }
+        public int? FailAfterWriteNumber { get; set; }
+        public bool FailRenewal { get; set; }
         public bool FailRelease { get; set; }
         public bool BlockRenewalIgnoringCancellation { get; set; }
         public int? BlockWriteNumber { get; set; }
@@ -647,12 +1110,16 @@ public class SnapshotWriteGateTests
             Assert.Equal(ETag, expectedETag);
             Content = content;
             ETag = new ETag($"\"etag-{++etagVersion}\"");
+            if (FailAfterWriteNumber == WriteCount)
+                throw new InvalidOperationException("Injected failure after the write landed.");
             return ETag;
         }
 
         public Task RenewAsync(CancellationToken cancellationToken)
         {
             RenewCount++;
+            if (FailRenewal)
+                throw new InvalidOperationException("Injected renewal failure.");
             if (BlockRenewalIgnoringCancellation)
             {
                 RenewalEntered.TrySetResult();

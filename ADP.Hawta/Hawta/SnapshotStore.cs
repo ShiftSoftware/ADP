@@ -361,6 +361,22 @@ public sealed class SnapshotStore : IDisposable
             )
             """);
 
+        // How the cycle ended at the write gate, and how much the process paused during it. Written
+        // after the gate's hand-off, so the cycle's row is updated with them. Additive on the same terms.
+        foreach (var column in new[]
+                 {
+                     "\"GateRecovered\" BOOLEAN",
+                     "\"HandoffMs\" DOUBLE",
+                     "\"HandoffOutcome\" VARCHAR",
+                     "\"GcPauseMs\" DOUBLE",
+                     "\"Gen2Collections\" INTEGER",
+                     "\"ManagedHeapMb\" DOUBLE",
+                     "\"WorkingSetMb\" DOUBLE",
+                 })
+        {
+            Execute($"ALTER TABLE meta.CycleRuns ADD COLUMN IF NOT EXISTS {column}");
+        }
+
         // What each table's pump drain did within a cycle: the per-table facts the cycle row sums
         // up, plus the ones a sum cannot keep (whether the table drained, why the drain stopped,
         // the remote attempts, the peak in flight, the group recompute counts). Same additive

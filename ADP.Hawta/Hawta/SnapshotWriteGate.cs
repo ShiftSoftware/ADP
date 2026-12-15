@@ -2,6 +2,8 @@ using Azure;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
+using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -33,8 +35,29 @@ public sealed class SnapshotWriteGateOptions
     /// <summary>Injectable monotonic clock for deterministic lease-fence tests.</summary>
     internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
-    /// <summary>Bounds the complete renewal-stop, clean-marker, and release shutdown sequence.</summary>
-    public TimeSpan HandoffOperationTimeout { get; init; } = TimeSpan.FromSeconds(5);
+    private readonly TimeSpan? handoffOperationTimeout;
+
+    /// <summary>
+    /// Bounds the complete renewal-stop, clean-marker, and release shutdown sequence. When not set:
+    /// 30 s, but at most half of <see cref="LeaseDuration"/>. A whole process can pause for several
+    /// seconds (a long garbage collection, no free CPU), and a hand-off cut short by such a pause leaves
+    /// the marker active.
+    /// </summary>
+    public TimeSpan HandoffOperationTimeout
+    {
+        get => handoffOperationTimeout ?? DefaultHandoffOperationTimeout(LeaseDuration);
+        init => handoffOperationTimeout = value;
+    }
+
+    /// <summary>
+    /// How many times in a row this process may take back a gate that one of its own holders left
+    /// active after its work had stopped (<see cref="WriteGateLease.ConfirmWorkStopped"/>), without a
+    /// clean hand-off in between. Zero switches taking back off: every active marker is then refused.
+    /// </summary>
+    public int MaxSelfRecoveriesInARow { get; init; } = 3;
+
+    internal static TimeSpan DefaultHandoffOperationTimeout(TimeSpan leaseDuration) =>
+        TimeSpan.FromTicks(Math.Min(TimeSpan.FromSeconds(30).Ticks, leaseDuration.Ticks / 2));
 }
 
 /// <summary>
@@ -233,6 +256,8 @@ public static class SnapshotWriteGate
             throw new ArgumentException(
                 "HandoffOperationTimeout must be positive and below LeaseDuration so clean shutdown cannot wait past the finite lease window.");
         }
+        if (options.MaxSelfRecoveriesInARow < 0)
+            throw new ArgumentException("MaxSelfRecoveriesInARow cannot be negative; zero switches taking back off.");
     }
 
     /// <summary>
@@ -246,6 +271,8 @@ public static class SnapshotWriteGate
         ETag? freshEmptyMarkerETag,
         CancellationToken cancellationToken)
     {
+        var recoveryKey = WriteGateSelfRecovery.KeyFor(options);
+
         WriteGateMarkerSnapshot snapshot;
         try
         {
@@ -270,20 +297,47 @@ public static class SnapshotWriteGate
         }
         catch (Exception exception) when (exception is JsonException or FormatException)
         {
+            WriteGateSelfRecovery.Forget(recoveryKey);
             throw SnapshotWriteGateRecoveryRequiredException.MarkerStateUnknown(
                 options.GateName, "The durable marker is malformed or uses an unsupported version.", exception);
         }
 
+        var remembered = WriteGateSelfRecovery.Find(recoveryKey);
+        var recoveriesInARow = 0;
+        var recovered = false;
+
         if (previous.State == WriteGateMarkerState.LegacyClean
             && (freshEmptyMarkerETag is null || freshEmptyMarkerETag.Value != snapshot.ETag))
         {
+            // The marker was read and no work was admitted, so this lease is released at once:
+            // left to expire, it would make the next attempt report "held elsewhere" instead.
+            WriteGateSelfRecovery.Forget(recoveryKey);
+            await ReleaseAfterRefusalAsync(session, options);
             throw SnapshotWriteGateRecoveryRequiredException.LegacyMarkerNeedsInitialization(options.GateName);
         }
 
         if (previous.State == WriteGateMarkerState.Active)
         {
-            throw SnapshotWriteGateRecoveryRequiredException.UncleanTakeover(
-                options.GateName, previous.HolderId, previous.UpdatedAtUtc);
+            var takeBack = WriteGateSelfRecovery.Decide(remembered, previous.HolderId, snapshot.ETag, options);
+            if (takeBack is not { } accepted)
+            {
+                WriteGateSelfRecovery.Forget(recoveryKey);
+                await ReleaseAfterRefusalAsync(session, options);
+                throw SnapshotWriteGateRecoveryRequiredException.UncleanTakeover(
+                    options.GateName,
+                    previous.HolderId,
+                    previous.UpdatedAtUtc,
+                    remembered is not null && remembered.StoppedHolderId == previous.HolderId
+                        ? $"This process already took the gate back {remembered.RecoveriesInARow} time(s) in a row, the most it may."
+                        : null);
+            }
+
+            recoveriesInARow = accepted.RecoveriesInARow;
+            recovered = accepted.TookBack;
+        }
+        else
+        {
+            WriteGateSelfRecovery.Forget(recoveryKey);
         }
 
         var holderId = Guid.NewGuid().ToString("N");
@@ -299,27 +353,152 @@ public static class SnapshotWriteGate
         {
             // The request outcome can be indeterminate. Never return the lease and never
             // release it here: either active persisted, or no shared work ever started.
+            WriteGateSelfRecovery.RememberUnadmitted(
+                recoveryKey, previous.State == WriteGateMarkerState.Active ? remembered : null, holderId, recoveriesInARow, recovered);
             throw;
         }
         catch (Exception exception)
         {
+            WriteGateSelfRecovery.RememberUnadmitted(
+                recoveryKey, previous.State == WriteGateMarkerState.Active ? remembered : null, holderId, recoveriesInARow, recovered);
             throw SnapshotWriteGateRecoveryRequiredException.MarkerStateUnknown(
-                options.GateName, "The active marker write could not be confirmed.", exception);
+                options.GateName,
+                "The active marker write could not be confirmed.",
+                exception,
+                SnapshotWriteGateFailureKind.ActiveMarkerUnconfirmed);
         }
 
+        WriteGateSelfRecovery.Forget(recoveryKey);
         return new WriteGateLease(
             session,
             options,
             holderId,
             activeMarkerETag,
-            acquisitionStarted);
+            acquisitionStarted,
+            recoveryKey,
+            recoveriesInARow,
+            recovered);
+    }
+
+    /// <summary>
+    /// Releases a lease that was taken only to read a marker the gate refuses. Bounded, and quiet:
+    /// a release that fails or hangs leaves the finite lease to expire, and never replaces the refusal.
+    /// </summary>
+    private static async Task ReleaseAfterRefusalAsync(IWriteGateLeaseSession session, SnapshotWriteGateOptions options)
+    {
+        var timeout = options.HandoffOperationTimeout;
+        using var timeoutCts = new CancellationTokenSource(timeout);
+        Task release;
+        try
+        {
+            release = session.ReleaseAsync(timeoutCts.Token);
+        }
+        catch
+        {
+            return;
+        }
+
+        try
+        {
+            await release.WaitAsync(timeout);
+        }
+        catch
+        {
+            timeoutCts.Cancel();
+            _ = release.ContinueWith(
+                completed => _ = completed.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
     }
 }
 
 /// <summary>
-/// The gate's durable marker proves whether the prior lease holder stopped cleanly. This
-/// exception deliberately has no automatic recovery path: first prove the old process is
-/// stopped and reconcile shared/local state, then reset the marker under operator control.
+/// What this process remembers about a gate that one of its own holders left active. In memory only,
+/// so a restarted process, a second instance or another slot never has it and still refuses.
+/// <list type="bullet">
+/// <item>A <b>stopped holder</b>: its holder confirmed that all its work had stopped
+/// (<see cref="WriteGateLease.ConfirmWorkStopped"/>), and then its hand-off failed. An active marker
+/// with that holder id and that ETag proves that no one wrote the marker since, and every holder writes
+/// the marker before it works, so no one worked since either.</item>
+/// <item><b>Unadmitted holders</b>: active writes that were not confirmed. Each may have landed, but no
+/// work ran under any of them. A marker with one of those holder ids (made by this process for that one
+/// write) is accepted on the id alone. All of them are kept until a write is confirmed, because a later
+/// write that failed cleanly leaves the marker with an earlier one.</item>
+/// </list>
+/// Every unadmitted holder carries the take-back count it was written with, so a take-back write that
+/// landed unconfirmed still counts toward the limit, and whether that write was itself a take-back.
+/// </summary>
+internal static class WriteGateSelfRecovery
+{
+    private static readonly ConcurrentDictionary<string, Entry> Entries = new(StringComparer.Ordinal);
+
+    internal sealed record Entry(
+        string? StoppedHolderId,
+        ETag? StoppedMarkerETag,
+        int RecoveriesInARow,
+        ImmutableDictionary<string, Accepted> UnadmittedHolders);
+
+    /// <summary>What accepting an active marker means for the new holder.</summary>
+    /// <param name="RecoveriesInARow">The take-backs in a row that the new holder carries.</param>
+    /// <param name="TookBack">True when the gate changes hands because a holder of this process stopped without handing it back.</param>
+    internal readonly record struct Accepted(int RecoveriesInARow, bool TookBack);
+
+    /// <summary>The gate's blob address without any query string, so a credential never becomes part of a key.</summary>
+    internal static string KeyFor(SnapshotWriteGateOptions options) =>
+        new BlobContainerClient(options.ConnectionString, options.ContainerName)
+            .GetBlobClient(options.GateName)
+            .Uri.GetLeftPart(UriPartial.Path);
+
+    internal static Entry? Find(string key) => Entries.TryGetValue(key, out var entry) ? entry : null;
+
+    internal static void Forget(string key) => Entries.TryRemove(key, out _);
+
+    internal static void RememberStopped(string key, string holderId, ETag activeMarkerETag, int recoveriesInARow) =>
+        Entries[key] = new Entry(holderId, activeMarkerETag, recoveriesInARow, ImmutableDictionary<string, Accepted>.Empty);
+
+    /// <summary>
+    /// Adds an unconfirmed active write to the entry it was accepted against (null when the marker was
+    /// not active). That entry stays: when the write did not land, the marker still holds the earlier
+    /// holder, and that one must stay acceptable.
+    /// </summary>
+    internal static void RememberUnadmitted(string key, Entry? acceptedAgainst, string holderId, int recoveriesInARow, bool tookBack)
+    {
+        var entry = acceptedAgainst ?? new Entry(null, null, 0, ImmutableDictionary<string, Accepted>.Empty);
+        Entries[key] = entry with
+        {
+            UnadmittedHolders = entry.UnadmittedHolders.SetItem(holderId, new Accepted(recoveriesInARow, tookBack)),
+        };
+    }
+
+    /// <summary>Null: refuse the active marker. Otherwise what accepting it means for the new holder.</summary>
+    internal static Accepted? Decide(Entry? remembered, string? markerHolderId, ETag markerETag, SnapshotWriteGateOptions options)
+    {
+        if (remembered is null || markerHolderId is null || options.MaxSelfRecoveriesInARow == 0)
+            return null;
+
+        // Our own unconfirmed write landed. Accepting it is not a new take-back: it carries what it was written with.
+        if (remembered.UnadmittedHolders.TryGetValue(markerHolderId, out var unadmitted))
+            return unadmitted;
+
+        if (string.Equals(markerHolderId, remembered.StoppedHolderId, StringComparison.Ordinal)
+            && remembered.StoppedMarkerETag is { } stoppedETag
+            && stoppedETag == markerETag
+            && remembered.RecoveriesInARow < options.MaxSelfRecoveriesInARow)
+        {
+            return new Accepted(remembered.RecoveriesInARow + 1, TookBack: true);
+        }
+
+        return null;
+    }
+}
+
+/// <summary>
+/// The gate's durable marker proves whether the prior lease holder stopped cleanly. The only
+/// automatic recovery is a process taking back a marker that its own holder left after confirming
+/// that its work had stopped (<see cref="WriteGateSelfRecovery"/>). Otherwise: first prove the old
+/// process is stopped and reconcile shared/local state, then reset the marker under operator control.
 /// </summary>
 public sealed class SnapshotWriteGateRecoveryRequiredException : InvalidOperationException
 {
@@ -327,8 +506,12 @@ public sealed class SnapshotWriteGateRecoveryRequiredException : InvalidOperatio
     public string? RecordedHolderId { get; }
     public DateTimeOffset? RecordedAtUtc { get; }
 
+    /// <summary>Why the gate failed, so callers can tell a stuck marker from a short storage error.</summary>
+    public SnapshotWriteGateFailureKind Kind { get; }
+
     private SnapshotWriteGateRecoveryRequiredException(
         string gateName,
+        SnapshotWriteGateFailureKind kind,
         string message,
         string? recordedHolderId = null,
         DateTimeOffset? recordedAtUtc = null,
@@ -336,6 +519,7 @@ public sealed class SnapshotWriteGateRecoveryRequiredException : InvalidOperatio
         : base(message, innerException)
     {
         GateName = gateName;
+        Kind = kind;
         RecordedHolderId = recordedHolderId;
         RecordedAtUtc = recordedAtUtc;
     }
@@ -343,9 +527,12 @@ public sealed class SnapshotWriteGateRecoveryRequiredException : InvalidOperatio
     internal static SnapshotWriteGateRecoveryRequiredException UncleanTakeover(
         string gateName,
         string? holderId,
-        DateTimeOffset? recordedAtUtc) => new(
+        DateTimeOffset? recordedAtUtc,
+        string? detail = null) => new(
             gateName,
+            SnapshotWriteGateFailureKind.UncleanTakeover,
             $"Write gate '{gateName}' records an unclean prior holder and refuses automatic takeover. " +
+            (detail is null ? "" : detail + " ") +
             "No shared work was admitted. Independently prove the prior holder is stopped, reconcile " +
             "Cosmos and local state, then reset the durable gate marker under explicit operator control.",
             holderId,
@@ -354,8 +541,10 @@ public sealed class SnapshotWriteGateRecoveryRequiredException : InvalidOperatio
     internal static SnapshotWriteGateRecoveryRequiredException MarkerStateUnknown(
         string gateName,
         string detail,
-        Exception? innerException = null) => new(
+        Exception? innerException = null,
+        SnapshotWriteGateFailureKind kind = SnapshotWriteGateFailureKind.MarkerStateUnknown) => new(
             gateName,
+            kind,
             $"Write gate '{gateName}' cannot prove a clean handoff. {detail} No shared work was admitted. " +
             "Independently prove the prior holder is stopped, reconcile Cosmos and local state, then " +
             "inspect or reset the durable gate marker under explicit operator control.",
@@ -363,6 +552,7 @@ public sealed class SnapshotWriteGateRecoveryRequiredException : InvalidOperatio
 
     internal static SnapshotWriteGateRecoveryRequiredException LegacyMarkerNeedsInitialization(string gateName) => new(
         gateName,
+        SnapshotWriteGateFailureKind.LegacyMarkerNeedsInitialization,
         $"Write gate '{gateName}' has an existing empty legacy marker, so a clean predecessor shutdown " +
         "cannot be proved during a mixed-version rollout. No shared work was admitted. Independently " +
         "prove every prior holder is stopped, reconcile Cosmos and local state, then initialize the " +
@@ -373,9 +563,55 @@ public sealed class SnapshotWriteGateRecoveryRequiredException : InvalidOperatio
         string detail,
         Exception? innerException = null) => new(
             gateName,
+            SnapshotWriteGateFailureKind.LegacyInitializationRefused,
             $"Write gate '{gateName}' legacy-marker initialization refused. {detail} " +
             "No shared work was admitted and no clean marker was claimed.",
             innerException: innerException);
+}
+
+public enum SnapshotWriteGateFailureKind
+{
+    /// <summary>The marker is active, and this process may not take it back.</summary>
+    UncleanTakeover,
+
+    /// <summary>The marker is the old empty one, which an operator initializes once.</summary>
+    LegacyMarkerNeedsInitialization,
+
+    /// <summary>The marker could not be read or parsed. Often a short storage error.</summary>
+    MarkerStateUnknown,
+
+    /// <summary>The active marker write was not confirmed. No work was admitted.</summary>
+    ActiveMarkerUnconfirmed,
+
+    /// <summary>The hand-off at the end of the work did not confirm the clean marker.</summary>
+    HandoffFailed,
+
+    /// <summary>The operator's one-time legacy-marker initialization was refused.</summary>
+    LegacyInitializationRefused,
+}
+
+/// <summary>How one hand-off ended, and how long it took.</summary>
+public sealed record WriteGateHandoff(TimeSpan Duration, WriteGateHandoffOutcome Outcome);
+
+public enum WriteGateHandoffOutcome
+{
+    /// <summary>The clean marker was written and confirmed.</summary>
+    Clean,
+
+    /// <summary>The renewal loop did not stop within the time limit.</summary>
+    RenewalLoopDidNotStop,
+
+    /// <summary>The lease was lost before the clean marker could be written.</summary>
+    LeaseLost,
+
+    /// <summary>The final renewal failed or did not finish within the time limit.</summary>
+    FinalRenewalFailed,
+
+    /// <summary>The clean marker write failed or did not finish within the time limit.</summary>
+    CleanMarkerWriteFailed,
+
+    /// <summary>The time limit ran out before the next step could be sent.</summary>
+    BudgetExhausted,
 }
 
 public sealed record SnapshotWriteGateInitializationResult(
@@ -641,25 +877,45 @@ public sealed class WriteGateLease : IAsyncDisposable
     private readonly TimeSpan handoffOperationTimeout;
     private readonly TimeProvider timeProvider;
     private readonly Task renewLoop;
+    private readonly string recoveryKey;
+    private readonly int recoveriesInARow;
     private ETag activeMarkerETag;
     private int disposeStarted;
+    private int workStoppedConfirmed;
 
     public string LeaseId => session.LeaseId;
 
     /// <summary>Fires when the lease could not be renewed — the caller no longer holds the gate.</summary>
     public CancellationToken LostToken => ownershipFence.LostToken;
 
+    /// <summary>
+    /// True when this process took the gate back: its own earlier holder left the marker active
+    /// after its work had stopped (<see cref="ConfirmWorkStopped"/>), and no one wrote the marker since.
+    /// Also true when this acquire accepts an earlier take-back write that landed but was not confirmed.
+    /// False when it only accepts its own unconfirmed write over a marker that was not taken back.
+    /// </summary>
+    public bool Recovered { get; }
+
+    /// <summary>How the hand-off in <see cref="DisposeAsync"/> ended. Null until it ends; set also when it throws.</summary>
+    public WriteGateHandoff? Handoff { get; private set; }
+
     internal WriteGateLease(
         IWriteGateLeaseSession session,
         SnapshotWriteGateOptions options,
         string holderId,
         ETag activeMarkerETag,
-        long acquisitionStarted)
+        long acquisitionStarted,
+        string recoveryKey,
+        int recoveriesInARow = 0,
+        bool recovered = false)
     {
         this.session = session;
         gateName = options.GateName;
         this.holderId = holderId;
         this.activeMarkerETag = activeMarkerETag;
+        this.recoveryKey = recoveryKey;
+        this.recoveriesInARow = recoveriesInARow;
+        Recovered = recovered;
         handoffOperationTimeout = options.HandoffOperationTimeout;
         timeProvider = options.TimeProvider;
         ownershipFence = new LeaseOwnershipFence(
@@ -676,6 +932,21 @@ public sealed class WriteGateLease : IAsyncDisposable
     /// process that was suspended past lease expiry before its renewal loop can resume.
     /// </summary>
     public void EnsureOwnership() => ownershipFence.EnsureOwnership();
+
+    /// <summary>
+    /// The caller states that all work under this lease has finished and that no write is still on
+    /// its way: every request was awaited to its end, none was only cancelled. Refused (false) when
+    /// the lease was already lost or the hand-off has begun. If the hand-off then fails, this process
+    /// may take the gate back (<see cref="SnapshotWriteGateOptions.MaxSelfRecoveriesInARow"/>).
+    /// Not calling it keeps the strict behaviour: an active marker then needs an operator.
+    /// </summary>
+    public bool ConfirmWorkStopped()
+    {
+        if (Volatile.Read(ref disposeStarted) != 0 || LostToken.IsCancellationRequested)
+            return false;
+        Volatile.Write(ref workStoppedConfirmed, 1);
+        return true;
+    }
 
     private async Task RenewLoopAsync(TimeSpan interval)
     {
@@ -727,10 +998,16 @@ public sealed class WriteGateLease : IAsyncDisposable
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
+            EndFailedHandoff(
+                exception is HandoffBudgetExhaustedException
+                    ? WriteGateHandoffOutcome.BudgetExhausted
+                    : WriteGateHandoffOutcome.RenewalLoopDidNotStop,
+                handoffBudget);
             throw SnapshotWriteGateRecoveryRequiredException.MarkerStateUnknown(
                 gateName,
                 "The renewal loop did not stop within the handoff bound; the active marker was left in place and the lease was not released.",
-                exception);
+                exception,
+                SnapshotWriteGateFailureKind.HandoffFailed);
         }
         catch
         {
@@ -740,11 +1017,14 @@ public sealed class WriteGateLease : IAsyncDisposable
         if (LostToken.IsCancellationRequested)
         {
             DisposeResources();
+            EndFailedHandoff(WriteGateHandoffOutcome.LeaseLost, handoffBudget);
             throw SnapshotWriteGateRecoveryRequiredException.MarkerStateUnknown(
                 gateName,
-                "Lease ownership was lost before a clean marker could be confirmed; the active marker was left in place.");
+                "Lease ownership was lost before a clean marker could be confirmed; the active marker was left in place.",
+                kind: SnapshotWriteGateFailureKind.HandoffFailed);
         }
 
+        var step = WriteGateHandoffOutcome.FinalRenewalFailed;
         try
         {
             // Refresh once after work has stopped so the clean-marker/release pair has a full
@@ -754,6 +1034,7 @@ public sealed class WriteGateLease : IAsyncDisposable
             ownershipFence.Confirm(renewalStarted);
             ownershipFence.EnsureOwnership();
 
+            step = WriteGateHandoffOutcome.CleanMarkerWriteFailed;
             activeMarkerETag = await WaitForHandoffAsync(
                 cancellationToken => session.WriteMarkerAsync(
                     WriteGateMarkerCodec.Clean(holderId, timeProvider.GetUtcNow()),
@@ -765,11 +1046,18 @@ public sealed class WriteGateLease : IAsyncDisposable
         {
             ownershipFence.Lose();
             DisposeResources();
+            EndFailedHandoff(
+                exception is HandoffBudgetExhaustedException ? WriteGateHandoffOutcome.BudgetExhausted : step,
+                handoffBudget);
             throw SnapshotWriteGateRecoveryRequiredException.MarkerStateUnknown(
                 gateName,
                 "The clean marker could not be confirmed; the lease was deliberately not released.",
-                exception);
+                exception,
+                SnapshotWriteGateFailureKind.HandoffFailed);
         }
+
+        // The marker is clean, so whatever this process remembered about the gate is out of date.
+        WriteGateSelfRecovery.Forget(recoveryKey);
 
         try
         {
@@ -781,7 +1069,19 @@ public sealed class WriteGateLease : IAsyncDisposable
             // landed or the finite lease expires later, a successor cannot overlap this holder.
         }
 
+        Handoff = new WriteGateHandoff(handoffBudget.Elapsed, WriteGateHandoffOutcome.Clean);
         DisposeResources();
+    }
+
+    /// <summary>
+    /// Records how the hand-off failed. When the caller confirmed that its work had stopped, this
+    /// process remembers the active marker it leaves, so its next acquire may take the gate back.
+    /// </summary>
+    private void EndFailedHandoff(WriteGateHandoffOutcome outcome, Stopwatch handoffBudget)
+    {
+        Handoff = new WriteGateHandoff(handoffBudget.Elapsed, outcome);
+        if (Volatile.Read(ref workStoppedConfirmed) != 0)
+            WriteGateSelfRecovery.RememberStopped(recoveryKey, holderId, activeMarkerETag, recoveriesInARow);
     }
 
     private TimeSpan RemainingHandoffTime(Stopwatch handoffBudget)
@@ -789,8 +1089,11 @@ public sealed class WriteGateLease : IAsyncDisposable
         var remaining = handoffOperationTimeout - handoffBudget.Elapsed;
         return remaining > TimeSpan.Zero
             ? remaining
-            : throw new TimeoutException("The write-gate handoff budget was exhausted.");
+            : throw new HandoffBudgetExhaustedException();
     }
+
+    private sealed class HandoffBudgetExhaustedException()
+        : TimeoutException("The write-gate handoff budget was exhausted.");
 
     private static async Task WaitForHandoffAsync(
         Func<CancellationToken, Task> operation,
@@ -889,6 +1192,8 @@ internal sealed class AzureWriteGateLeaseSession(
                     LeaseId = LeaseId,
                     IfMatch = expectedETag,
                 },
+                // The marker is JSON. Saying so lets storage tools show it as text.
+                HttpHeaders = new BlobHttpHeaders { ContentType = "application/json" },
             },
             cancellationToken);
         return response.Value.ETag;
