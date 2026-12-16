@@ -15,6 +15,7 @@ const publicFiles = new Map([
   ['/explorer.js', ['explorer.js', 'text/javascript; charset=utf-8']],
   ['/evidence.json', ['evidence.json', 'application/json; charset=utf-8']],
   ['/hawta-icon.svg', ['hawta-icon.svg', 'image/svg+xml']],
+  ['/hawta-pronunciation.mp3', ['hawta-pronunciation.mp3', 'audio/mpeg']],
 ]);
 
 export function createExplorerServer({assetRoot = explorerRoot, sourceRoot = repositoryRoot, sharedRoot = defaultSharedRoot} = {}) {

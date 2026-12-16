@@ -8,7 +8,9 @@ No package installation, framework build or CDN is required.
   detail controls, canvas/inspector sizing, scene primitives and mobile drawers.
 - `shell.js` mounts the same header, overview and detail DOM for both products.
   Product HTML supplies its title, icon, theme-storage key, diagram, responsibility
-  boundary, inspector bodies and fourth inspection-layer label.
+  boundary, inspector bodies and fourth inspection-layer label. It can also set
+  `data-explorer-say`, `data-explorer-ipa` and `data-explorer-audio` on its header,
+  to show how the product's name is said and to play a recording of it.
 - `overview.js` owns selection, paths, illustrative particles, motion controls,
   reduced-motion handling and the overview drawer. Each product's `overview.js`
   supplies stage explanations and connections. It exposes `ExplorerMotion` and

@@ -176,6 +176,7 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Explorer", "Explorer", "{BD
 		ADP.Hawta\Explorer\explorer.css = ADP.Hawta\Explorer\explorer.css
 		ADP.Hawta\Explorer\explorer.js = ADP.Hawta\Explorer\explorer.js
 		ADP.Hawta\Explorer\hawta-icon.svg = ADP.Hawta\Explorer\hawta-icon.svg
+		ADP.Hawta\Explorer\hawta-pronunciation.mp3 = ADP.Hawta\Explorer\hawta-pronunciation.mp3
 		ADP.Hawta\Explorer\index.html = ADP.Hawta\Explorer\index.html
 		ADP.Hawta\Explorer\mechanisms.js = ADP.Hawta\Explorer\mechanisms.js
 		ADP.Hawta\Explorer\portability.test.mjs = ADP.Hawta\Explorer\portability.test.mjs

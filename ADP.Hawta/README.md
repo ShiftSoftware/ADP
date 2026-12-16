@@ -1,5 +1,8 @@
 # ADP.Hawta
 
+**Hawta** is said **HOW-tuh**, `/ˈhaʊtʌ/`: "how", then a short "ta", with no pause
+between them. [Listen to it](Explorer/hawta-pronunciation.mp3).
+
 Hawta ingests source data into a DuckDB snapshot, reconciles typed rows, builds
 serving projections, replicates changes to Cosmos DB, and publishes versioned
 Parquet snapshots. Hosts configure source mappings, schedules and ownership.

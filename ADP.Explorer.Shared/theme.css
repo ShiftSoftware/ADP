@@ -68,6 +68,9 @@ main { max-width: 1530px; margin: auto; padding: 28px 48px 22px; }
 .brand { display: flex; gap: 12px; align-items: center; font-size: 25px; letter-spacing: -1px; white-space: nowrap; }
 .brand img { border-radius: var(--radius-field); }
 .brand strong { font-weight: 600; }
+.say-name { display: flex; gap: 6px; align-items: center; min-height: 26px; padding: 3px 9px; border: var(--border-width) solid var(--control-border); border-radius: var(--radius-field); background: var(--panel); color: var(--subtle); font-size: 12px; font-weight: 500; letter-spacing: 0; }
+.say-name:hover { border-color: var(--accent); background: var(--hover); }
+.say-name > span:first-child { font-family: "Segoe UI Symbol", var(--font-sans); font-size: 9px; font-variant-emoji: text; }
 .header-actions { display: flex; gap: 25px; align-items: center; }
 .context { font-size: 14px; color: var(--subtle); }
 .context span { padding: 0 10px; }

@@ -3,9 +3,11 @@
   'use strict';
   const header = document.querySelector('[data-explorer-product]');
   if (!header) return;
-  const {explorerProduct: product, explorerIcon: icon, explorerTheme: themeKey} = header.dataset;
+  const {explorerProduct: product, explorerIcon: icon, explorerTheme: themeKey, explorerSay: say, explorerIpa: ipa, explorerAudio: audio} = header.dataset;
+  // Optional: how the product's name is said, with a recording to play.
+  const pronunciation = say ? `<button type="button" id="say-name" class="say-name" title="${product} is said ${say}, ${ipa}" aria-label="Play how ${product} is said: ${say}"><span aria-hidden="true">▶</span><span>${say}</span></button>` : '';
   header.outerHTML = `<header class="masthead">
-      <div class="brand"><img src="${icon}" alt="" width="42" height="42"><span>ADP.<strong>${product}</strong></span></div>
+      <div class="brand"><img src="${icon}" alt="" width="42" height="42"><span>ADP.<strong>${product}</strong></span>${pronunciation}</div>
       <div class="header-actions">
         <div class="context">Engineering <span>/</span> Explorer</div>
         <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch to dark theme"><span aria-hidden="true">◐</span><span id="theme-label">Dark theme</span></button>
@@ -70,6 +72,10 @@
     try { localStorage.setItem(themeKey, theme); } catch { /* Saving is optional. */ }
     updateTheme();
   });
+  if (say) {
+    const recording = new Audio(audio);
+    document.getElementById('say-name').addEventListener('click', () => { recording.currentTime = 0; recording.play(); });
+  }
   window.ExplorerShell = {
     detailMotion(playing) {
       const button = document.getElementById('detail-motion');

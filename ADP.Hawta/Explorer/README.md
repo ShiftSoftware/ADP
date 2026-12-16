@@ -9,6 +9,9 @@ Source families, keys, versions and consumer labels are generic examples. The
 diagrams do not represent a deployment or measured execution. The overview's
 ownership boundary is an example host arrangement, not an automatic discovery.
 
+The header shows how the name is said: HOW-tuh, `/ˈhaʊtʌ/`. Select it to play
+`hawta-pronunciation.mp3`, an AI-generated recording.
+
 ## Run
 
 Without a server: open `hawta-explorer.html` (a checked-in single-file build).

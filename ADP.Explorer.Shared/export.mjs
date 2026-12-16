@@ -6,7 +6,9 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const shared = fileURLToPath(new URL('./', import.meta.url));
 const sharedAssets = ['theme.css','engineering.css','shell.js','overview.js','evidence.js'];
-const usage = 'Usage: node ADP.Explorer.Shared/export.mjs <hawta|rastgo> <new-directory> OR <new-file.html> --single-file';
+// Products whose header plays a recording of the name.
+const pronunciations = {hawta:'hawta-pronunciation.mp3'};
+const usage ='Usage: node ADP.Explorer.Shared/export.mjs <hawta|rastgo> <new-directory> OR <new-file.html> --single-file';
 
 export async function buildStandalone(product) {
   const {html, app} = await exportDocument(product);
@@ -24,10 +26,12 @@ export async function buildStandalone(product) {
   }
   const icon = 'data:image/svg+xml;base64,' + (await readFile(join(app, product + '-icon.svg'))).toString('base64');
   result = result.replaceAll(product + '-icon.svg', icon);
+  const audio = pronunciations[product];
+  if (audio) result = result.replaceAll(audio, 'data:audio/mpeg;base64,' + (await readFile(join(app, audio))).toString('base64'));
   // Unlike deferred external scripts, inline classic scripts execute immediately.
   // Place them after the complete DOM, preserving the source script order.
   result = result.replace('</body>', () => scripts.join('\n') + '\n</body>');
-  result = result.replace('<head>', '<head>\n<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; connect-src \'none\'; base-uri \'none\'; form-action \'none\'">');
+  result = result.replace('<head>', '<head>\n<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; media-src data:; connect-src \'none\'; base-uri \'none\'; form-action \'none\'">');
   return result;
 }
 
@@ -65,6 +69,7 @@ export async function exportExplorer(product, destination, {singleFile = false} 
   await writeFile(join(target, 'index.html'), html);
   const assets = ['overview.js','mechanisms.js','explorer.js','evidence.json', product + '-icon.svg'];
   if (product === 'rastgo') assets.push('style.css');
+  if (pronunciations[product]) assets.push(pronunciations[product]);
   for (const asset of assets) await copyFile(join(app, asset), join(target, asset));
   for (const asset of sharedAssets) await copyFile(join(shared, asset), join(target, 'shared', asset));
   return target;

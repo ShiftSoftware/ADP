@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en" data-theme="light"><head>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Explore Rastgo measurements, assertions, source boundaries and result history.">
 <title>ADP.Rastgo — Engineering Explorer</title><link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjU2IiB3aWR0aD0iMjU2IiBoZWlnaHQ9IjI1NiI+DQoJPCEtLSBSYXN0Z28gZmF2aWNvbiDigJQgeWVsbG93IHN0YXIgc3ltYm9sIG9uIHRoZSBkYXJrIGJyYW5kIHNxdWFyZS4gLS0+DQoJPHJlY3Qgd2lkdGg9IjI1NiIgaGVpZ2h0PSIyNTYiIHJ4PSI1NiIgZmlsbD0iIzExMTExMSIvPg0KCTxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDM4LDM4KSBzY2FsZSgxLjUpIj4NCgkJPHBhdGggZmlsbC1ydWxlPSJldmVub2RkIiBmaWxsPSIjRjJDMjMwIg0KCQkgICAgICBkPSJNNjAsMCA3NSw0NSAxMjAsNjAgNzUsNzUgNjAsMTIwIDQ1LDc1IDAsNjAgNDUsNDUgWg0KCQkgICAgICAgICBNNjAsMjggNjgsNTIgOTIsNjAgNjgsNjggNjAsOTIgNTIsNjggMjgsNjAgNTIsNTIgWiIvPg0KCTwvZz4NCjwvc3ZnPg0K" type="image/svg+xml">
@@ -76,6 +76,9 @@ main { max-width: 1530px; margin: auto; padding: 28px 48px 22px; }
 .brand { display: flex; gap: 12px; align-items: center; font-size: 25px; letter-spacing: -1px; white-space: nowrap; }
 .brand img { border-radius: var(--radius-field); }
 .brand strong { font-weight: 600; }
+.say-name { display: flex; gap: 6px; align-items: center; min-height: 26px; padding: 3px 9px; border: var(--border-width) solid var(--control-border); border-radius: var(--radius-field); background: var(--panel); color: var(--subtle); font-size: 12px; font-weight: 500; letter-spacing: 0; }
+.say-name:hover { border-color: var(--accent); background: var(--hover); }
+.say-name > span:first-child { font-family: "Segoe UI Symbol", var(--font-sans); font-size: 9px; font-variant-emoji: text; }
 .header-actions { display: flex; gap: 25px; align-items: center; }
 .context { font-size: 14px; color: var(--subtle); }
 .context span { padding: 0 10px; }
@@ -531,9 +534,11 @@ body[data-motion-visible="false"] .rastgo-flow {display:none;}
   'use strict';
   const header = document.querySelector('[data-explorer-product]');
   if (!header) return;
-  const {explorerProduct: product, explorerIcon: icon, explorerTheme: themeKey} = header.dataset;
+  const {explorerProduct: product, explorerIcon: icon, explorerTheme: themeKey, explorerSay: say, explorerIpa: ipa, explorerAudio: audio} = header.dataset;
+  // Optional: how the product's name is said, with a recording to play.
+  const pronunciation = say ? `<button type="button" id="say-name" class="say-name" title="${product} is said ${say}, ${ipa}" aria-label="Play how ${product} is said: ${say}"><span aria-hidden="true">▶</span><span>${say}</span></button>` : '';
   header.outerHTML = `<header class="masthead">
-      <div class="brand"><img src="${icon}" alt="" width="42" height="42"><span>ADP.<strong>${product}</strong></span></div>
+      <div class="brand"><img src="${icon}" alt="" width="42" height="42"><span>ADP.<strong>${product}</strong></span>${pronunciation}</div>
       <div class="header-actions">
         <div class="context">Engineering <span>/</span> Explorer</div>
         <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch to dark theme"><span aria-hidden="true">◐</span><span id="theme-label">Dark theme</span></button>
@@ -598,6 +603,10 @@ body[data-motion-visible="false"] .rastgo-flow {display:none;}
     try { localStorage.setItem(themeKey, theme); } catch { /* Saving is optional. */ }
     updateTheme();
   });
+  if (say) {
+    const recording = new Audio(audio);
+    document.getElementById('say-name').addEventListener('click', () => { recording.currentTime = 0; recording.play(); });
+  }
   window.ExplorerShell = {
     detailMotion(playing) {
       const button = document.getElementById('detail-motion');
