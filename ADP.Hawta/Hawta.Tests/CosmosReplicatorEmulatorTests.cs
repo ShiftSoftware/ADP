@@ -33,12 +33,13 @@ public class CosmosReplicatorEmulatorTests : IDisposable
         }
     }
 
-    private static CosmosClient CreateClient() => new(
+    private static CosmosClient CreateClient(bool bulk = false) => new(
         EmulatorEndpoint, EmulatorKey,
         new CosmosClientOptions
         {
             ConnectionMode = ConnectionMode.Gateway,
             LimitToEndpoint = true,
+            AllowBulkExecution = bulk,
             HttpClientFactory = () => new HttpClient(new HttpClientHandler
             {
                 ServerCertificateCustomValidationCallback = (_, _, _, _) => true,
@@ -76,28 +77,7 @@ public class CosmosReplicatorEmulatorTests : IDisposable
 
         try
         {
-            // The emulator intermittently 503s on database/container creation when its
-            // provisioned-collections pool is under pressure. Retry briefly; if it persists,
-            // the environment (not the code) can't run this test right now — skip, don't fail.
-            for (var attempt = 1; ; attempt++)
-            {
-                try
-                {
-                    database ??= await client.CreateDatabaseAsync(databaseId);
-                    await database.CreateContainerAsync(new ContainerProperties
-                    {
-                        Id = "Widgets",
-                        PartitionKeyPaths = ["/Code", "/ItemType", "/CompanyID"],
-                    });
-                    break;
-                }
-                catch (CosmosException busy) when (busy.StatusCode == System.Net.HttpStatusCode.ServiceUnavailable)
-                {
-                    if (attempt >= 4)
-                        Assert.Skip("Cosmos emulator is throttling container creation (503) — environmental, not a product failure.");
-                    await Task.Delay(TimeSpan.FromSeconds(2 * attempt));
-                }
-            }
+            database = await CreateWidgetsAsync(client, databaseId);
 
             var replicator = new CosmosSnapshotReplicator(snapshot.Store, client);
             var options = new CosmosSnapshotReplicatorOptions
@@ -156,6 +136,82 @@ public class CosmosReplicatorEmulatorTests : IDisposable
         {
             if (database is not null)
                 await database.DeleteAsync();
+        }
+    }
+
+    /// <summary>
+    /// In bulk mode the service refuses a whole request when one of its rows deletes a document whose id
+    /// has a '/'. The good rows of that request must still go through, and only the bad one may fail.
+    /// </summary>
+    [Fact]
+    public async Task BulkMode_OneDeleteThatCosmosRefuses_DoesNotFailTheRowsSentWithIt()
+    {
+        Assert.SkipWhen(!EmulatorIsRunning(), "Cosmos emulator is not running on localhost:8081.");
+
+        using var client = CreateClient(bulk: true);
+        var databaseId = $"HawtaTest-{Guid.NewGuid():N}";
+        Database? database = null;
+
+        try
+        {
+            database = await CreateWidgetsAsync(client, databaseId);
+            var replicator = new CosmosSnapshotReplicator(snapshot.Store, client);
+            var options = new CosmosSnapshotReplicatorOptions
+            {
+                Table = snapshot.Table,
+                Families = [Family(databaseId)],
+                MaxInFlightRows = 10,
+            };
+
+            snapshot.Merge([("W0", "stays", 0), ("W1", "one", 1), ("W2", "two", 2), ("W3", "a/b", 3), ("W4", "four", 4)]);
+            var first = await replicator.RunOnceAsync(options);
+            Assert.Equal(5, first.Upserted);
+
+            snapshot.Merge([("W0", "stays", 0)]);
+            var deleted = await replicator.RunOnceAsync(options);
+
+            Assert.Equal(3, deleted.Deleted);
+            Assert.Equal(1, deleted.Failed);
+            Assert.Equal(["W3"], snapshot.Store.ReadDirtyRows(snapshot.Table, null, 100).Select(row => row.PrimaryKey));
+            using var gone = await client.GetContainer(databaseId, "Widgets").ReadItemStreamAsync(
+                "one-W1", new PartitionKeyBuilder().Add("one").Add("Widget").Add(7d).Build());
+            Assert.Equal(System.Net.HttpStatusCode.NotFound, gone.StatusCode);
+        }
+        finally
+        {
+            if (database is not null)
+                await database.DeleteAsync();
+        }
+    }
+
+    private static async Task<Database> CreateWidgetsAsync(CosmosClient client, string databaseId)
+    {
+        // The emulator intermittently 503s on database/container creation when its
+        // provisioned-collections pool is under pressure. Retry briefly; if it persists,
+        // the environment (not the code) can't run this test right now — skip, don't fail.
+        Database? database = null;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                database ??= await client.CreateDatabaseAsync(databaseId);
+                await database.CreateContainerAsync(new ContainerProperties
+                {
+                    Id = "Widgets",
+                    PartitionKeyPaths = ["/Code", "/ItemType", "/CompanyID"],
+                });
+                return database;
+            }
+            catch (CosmosException busy) when (busy.StatusCode == System.Net.HttpStatusCode.ServiceUnavailable)
+            {
+                if (attempt >= 4)
+                {
+                    if (database is not null)
+                        await database.DeleteAsync();
+                    Assert.Skip("Cosmos emulator is throttling container creation (503) — environmental, not a product failure.");
+                }
+                await Task.Delay(TimeSpan.FromSeconds(2 * attempt));
+            }
         }
     }
 

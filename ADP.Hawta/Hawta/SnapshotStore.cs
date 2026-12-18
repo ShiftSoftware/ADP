@@ -366,6 +366,7 @@ public sealed class SnapshotStore : IDisposable
         foreach (var column in new[]
                  {
                      "\"GateRecovered\" BOOLEAN",
+                     "\"GateTookOver\" BOOLEAN",
                      "\"HandoffMs\" DOUBLE",
                      "\"HandoffOutcome\" VARCHAR",
                      "\"GcPauseMs\" DOUBLE",
@@ -416,7 +417,8 @@ public sealed class SnapshotStore : IDisposable
         // times in meta.SyncRuns cover the merge only, and the read is most of a run's time. One
         // row per read the drain reached: when it started and finished, the rows it brought back,
         // and whether it threw. RunId is the meta.SyncRuns row the read fed. It is null only when
-        // no run record could be read or written. A read stopped by shutdown has no row.
+        // no run record could be read or written, or when the read fed no run. A read of a cycle that a
+        // shutdown stopped has no row.
         // Written by the dispatcher's drain, copied out by the run log, never published. Same
         // additive terms as meta.CycleRuns above. This table may be dropped once sources read
         // through SQL Change Tracking instead of in full.
@@ -431,6 +433,10 @@ public sealed class SnapshotStore : IDisposable
                 "Failed" BOOLEAN NOT NULL DEFAULT false
             )
             """);
+
+        // How the read ended (Merged, Failed, Cancelled, ThrownAway). A read between two cycles can end without a merge,
+        // and a row without a run id already means "the run could not be recorded". Additive on the same terms.
+        Execute("ALTER TABLE meta.FetchRuns ADD COLUMN IF NOT EXISTS \"Outcome\" VARCHAR");
 
         // The source change gate's memory: what each file source looked like the last time its
         // merge SUCCEEDED. Additive, so an existing write DB gains it empty on the next open and

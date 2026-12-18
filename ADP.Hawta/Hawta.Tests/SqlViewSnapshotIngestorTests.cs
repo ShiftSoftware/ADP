@@ -273,6 +273,67 @@ public class SqlViewSnapshotIngestorTests : IDisposable
         Assert.Equal(0, snapshot.Scalar<long>("SELECT count(*) FROM data.\"Widget\""));
     }
 
+    [Fact]
+    public async Task ACancel_ReachesACommandThatWaitsForItsFirstRow()
+    {
+        // A box that never answers keeps the read inside ExecuteReader, where nothing looks at the token.
+        var connection = new RecordingConnection(Reader(("K1", "alpha", 1))) { Silent = true };
+        using var cancellation = new CancellationTokenSource();
+        var read = Task.Run(() => SqlViewSnapshotIngestor.Fetch(() => connection, OptionsFor(snapshot), cancellation.Token));
+        await connection.Waiting.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        cancellation.Cancel();
+
+        var exception = await Assert.ThrowsAsync<OperationCanceledException>(
+            () => read.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        Assert.IsType<InvalidOperationException>(exception.InnerException);
+        Assert.True(connection.Disposed);
+    }
+
+    [Fact]
+    public async Task ACancelDuringTheConnect_StopsTheReadBeforeTheCommandRuns()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var connection = new RecordingConnection(Reader(("K1", "alpha", 1))) { Silent = true, OnOpen = cancellation.Cancel };
+
+        var read = Task.Run(() => SqlViewSnapshotIngestor.Fetch(() => connection, OptionsFor(snapshot), cancellation.Token));
+
+        await Assert.ThrowsAsync<OperationCanceledException>(
+            () => read.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        Assert.Null(connection.LastCommandText);
+        Assert.True(connection.Disposed);
+    }
+
+    [Fact]
+    public async Task ACancelThatReachesTheCommandJustBeforeItStarts_IsSentOnceMore()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var connection = new RecordingConnection(Reader(("K1", "alpha", 1)))
+        {
+            Silent = true,
+            IgnoresACancelBeforeItRuns = true,
+            BeforeItRuns = owner =>
+            {
+                cancellation.Cancel();
+                Assert.True(owner.CancelIgnored.Wait(TimeSpan.FromSeconds(10)));
+            },
+        };
+        var options = new SqlViewSnapshotIngestorOptions
+        {
+            Table = snapshot.Table,
+            SelectSql = Options().SelectSql,
+            PrimaryKeyColumn = "LINEKEY",
+            MergeOptions = new SnapshotMergeOptions { Source = "dms-view", DeletesEnabled = true },
+            CancelAgainAfter = TimeSpan.FromMilliseconds(200),
+        };
+
+        var read = Task.Run(() => SqlViewSnapshotIngestor.Fetch(() => connection, options, cancellation.Token));
+
+        var exception = await Assert.ThrowsAsync<OperationCanceledException>(
+            () => read.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
+        Assert.IsType<InvalidOperationException>(exception.InnerException);
+    }
+
     private static SqlViewSnapshotIngestorOptions OptionsFor(TestSnapshot target) => new()
     {
         Table = target.Table,
@@ -284,6 +345,20 @@ public class SqlViewSnapshotIngestorTests : IDisposable
     /// <summary>The smallest ADO.NET surface <see cref="SqlViewSnapshotIngestor.Fetch"/> actually touches.</summary>
     private sealed class RecordingConnection(DataTableReader reader) : DbConnection
     {
+        private readonly ManualResetEventSlim cancelled = new();
+
+        /// <summary>The command waits until it is cancelled instead of answering, and then fails as a driver does.</summary>
+        public bool Silent { get; init; }
+
+        /// <summary>A cancel before the command runs does nothing, as with SqlClient.</summary>
+        public bool IgnoresACancelBeforeItRuns { get; init; }
+
+        public Action? OnOpen { get; init; }
+        public Action<RecordingConnection>? BeforeItRuns { get; init; }
+        public ManualResetEventSlim CancelIgnored { get; } = new();
+        private volatile bool running;
+
+        public TaskCompletionSource Waiting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool Disposed { get; private set; }
         public string? LastCommandText { get; private set; }
         public int LastCommandTimeout { get; private set; }
@@ -296,7 +371,7 @@ public class SqlViewSnapshotIngestorTests : IDisposable
 
         public override void ChangeDatabase(string databaseName) { }
         public override void Close() { }
-        public override void Open() { }
+        public override void Open() => OnOpen?.Invoke();
         protected override DbTransaction BeginDbTransaction(System.Data.IsolationLevel isolationLevel) =>
             throw new NotSupportedException();
 
@@ -319,7 +394,14 @@ public class SqlViewSnapshotIngestorTests : IDisposable
             protected override DbParameterCollection DbParameterCollection => throw new NotSupportedException();
             protected override DbTransaction? DbTransaction { get; set; }
 
-            public override void Cancel() { }
+            public override void Cancel()
+            {
+                if (owner.IgnoresACancelBeforeItRuns && !owner.running)
+                    owner.CancelIgnored.Set();
+                else
+                    owner.cancelled.Set();
+            }
+
             public override int ExecuteNonQuery() => throw new NotSupportedException();
             public override object? ExecuteScalar() => throw new NotSupportedException();
             public override void Prepare() { }
@@ -329,6 +411,15 @@ public class SqlViewSnapshotIngestorTests : IDisposable
             {
                 owner.LastCommandText = CommandText;
                 owner.LastCommandTimeout = CommandTimeout;
+                owner.BeforeItRuns?.Invoke(owner);
+                owner.running = true;
+                if (owner.Silent)
+                {
+                    owner.Waiting.TrySetResult();
+                    owner.cancelled.Wait();
+                    throw new InvalidOperationException("Operation cancelled by user.");
+                }
+
                 return reader;
             }
         }

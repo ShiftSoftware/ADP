@@ -236,6 +236,85 @@ public sealed class CosmosReplicatorConcurrencySafetyTests
     }
 
     [Fact]
+    public async Task GroupRefusedBecauseOfOneRow_IsSentAgainRowByRow_AndOnlyTheBadRowFails()
+    {
+        using var snapshot = new TestSnapshot();
+        snapshot.Merge(Rows(6));
+        // Bulk mode: one bad row, and the service answers 400 to every row of the request.
+        var container = new FakeContainer
+        {
+            SharesRequests = true,
+            Responder = (_, _) => Task.FromResult(Failure(HttpStatusCode.BadRequest, "the group was refused", requestCharge: 1)),
+            AloneResponder = (call, _) => Task.FromResult(call.Id == "K003"
+                ? Failure(HttpStatusCode.BadRequest, "bad id", requestCharge: 1)
+                : Success()),
+        };
+        var replicator = Replicator(new InstrumentedStateStore(snapshot.Store), container);
+
+        var result = await replicator.RunOnceAsync(
+            Options(snapshot, Family(), degree: 6), TestContext.Current.CancellationToken);
+
+        Assert.Equal(5, result.Upserted);
+        Assert.Equal(1, result.Failed);
+        Assert.Equal(["K003"], DirtyKeys(snapshot));
+        Assert.Contains("bad id", snapshot.Scalar<string>(
+            "SELECT \"_ReplicationError\" FROM data.\"Widget\" WHERE \"_PrimaryKey\" = 'K003'"));
+        // Both requests of each row are counted.
+        Assert.Equal(12, result.RequestCharge);
+    }
+
+    [Fact]
+    public async Task RowRefusedInARequestOfItsOwn_IsNotSentTwice()
+    {
+        using var snapshot = new TestSnapshot();
+        snapshot.Merge(Rows(1));
+        var container = new FakeContainer
+        {
+            Responder = (_, _) => Task.FromResult(Failure(HttpStatusCode.BadRequest, "bad id")),
+        };
+
+        var result = await Replicator(new InstrumentedStateStore(snapshot.Store), container).RunOnceAsync(
+            Options(snapshot, Family()), TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, result.Failed);
+        Assert.Equal(1, container.Calls);
+    }
+
+    [Fact]
+    public async Task GateLostAfterTheGroupWasRefused_SendsNothingMore()
+    {
+        using var snapshot = new TestSnapshot();
+        snapshot.Merge(Rows(1));
+        var owned = true;
+        var alone = 0;
+        var container = new FakeContainer
+        {
+            SharesRequests = true,
+            Responder = (_, _) =>
+            {
+                owned = false;
+                return Task.FromResult(Failure(HttpStatusCode.BadRequest, "the group was refused"));
+            },
+            AloneResponder = (_, _) =>
+            {
+                alone++;
+                return Task.FromResult(Success());
+            },
+        };
+
+        await Assert.ThrowsAsync<ReplicationOwnershipLostException>(() =>
+            Replicator(new InstrumentedStateStore(snapshot.Store), container).RunOnceAsync(
+                Options(snapshot, Family(), ownershipGuard: () =>
+                {
+                    if (!owned) throw new InvalidOperationException("the gate was lost");
+                }),
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal(0, alone);
+        Assert.Equal(["K001"], DirtyKeys(snapshot));
+    }
+
+    [Fact]
     public async Task NoOpAndPreflightPoison_DoNotMaskATotalRemoteOutage()
     {
         using var snapshot = new TestSnapshot();
@@ -1217,6 +1296,11 @@ public sealed class CosmosReplicatorConcurrencySafetyTests
 
         public Func<RemoteCall, CancellationToken, Task<CosmosTransportResponse>> Responder { get; set; }
 
+        /// <summary>Answers a row that is sent in a request of its own. Null: the same as <see cref="Responder"/>.</summary>
+        public Func<RemoteCall, CancellationToken, Task<CosmosTransportResponse>>? AloneResponder { get; init; }
+
+        public bool SharesRequests { get; init; }
+
         public ConcurrentDictionary<string, byte> Documents { get; } = new(StringComparer.Ordinal);
 
         public int Calls => Volatile.Read(ref calls);
@@ -1227,6 +1311,12 @@ public sealed class CosmosReplicatorConcurrencySafetyTests
             CosmosDocument document,
             CancellationToken cancellationToken) =>
             InvokeAsync(new RemoteCall(CosmosReplicationOperationKind.Upsert, document.Id, document), cancellationToken);
+
+        public Task<CosmosTransportResponse> UpsertAloneAsync(
+            CosmosDocument document,
+            CancellationToken cancellationToken) =>
+            (AloneResponder ?? Responder)(
+                new RemoteCall(CosmosReplicationOperationKind.Upsert, document.Id, document), cancellationToken);
 
         public Task<CosmosTransportResponse> DeleteAsync(
             string id,

@@ -56,6 +56,14 @@ public sealed class SourceRegistry
                     nameof(sources));
             }
 
+            if (source.ReadBetweenCycles && source.Fetch is null)
+            {
+                throw new ArgumentException(
+                    $"Source '{source.Key}': only a source with Fetch can read between cycles, because the read must not " +
+                    "touch the store.",
+                    nameof(sources));
+            }
+
             if (source.ConcurrencyGroup is not null && string.IsNullOrWhiteSpace(source.ConcurrencyGroup))
             {
                 throw new ArgumentException(

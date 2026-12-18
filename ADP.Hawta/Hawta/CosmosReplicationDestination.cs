@@ -142,19 +142,20 @@ internal sealed class CosmosReplicationDestination : IGroupedReplicationDestinat
             // operation is an idempotent point operation.
             foreach (var (family, coordinates) in rowPlan.Deletes)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                context.EnsureOwnership();
                 var container = send.Containers[new CosmosContainerKey(family.Database, family.Container)];
-                var attempt = await ExecuteOperationAsync(
+                var attempt = await SendOperationAsync(
                     CosmosReplicationOperationKind.Delete,
                     family,
                     coordinates.Id,
+                    container,
                     token => container.DeleteAsync(
                         coordinates.Id,
                         coordinates.PartitionKey.Select(FromJson).ToList(),
                         token),
-                    cancellationToken);
-                Accumulate(attempt);
+                    token => container.DeleteAloneAsync(
+                        coordinates.Id,
+                        coordinates.PartitionKey.Select(FromJson).ToList(),
+                        token));
                 if (attempt.Failure is not null)
                     return Failed(attempt.Failure, attempt.Throttled);
                 deleted++;
@@ -162,16 +163,14 @@ internal sealed class CosmosReplicationDestination : IGroupedReplicationDestinat
 
             foreach (var (family, document) in rowPlan.Upserts)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                context.EnsureOwnership();
                 var container = send.Containers[new CosmosContainerKey(family.Database, family.Container)];
-                var attempt = await ExecuteOperationAsync(
+                var attempt = await SendOperationAsync(
                     CosmosReplicationOperationKind.Upsert,
                     family,
                     document.Id,
+                    container,
                     token => container.UpsertAsync(document, token),
-                    cancellationToken);
-                Accumulate(attempt);
+                    token => container.UpsertAloneAsync(document, token));
                 if (attempt.Failure is not null)
                     return Failed(attempt.Failure, attempt.Throttled);
                 upserted++;
@@ -192,6 +191,32 @@ internal sealed class CosmosReplicationDestination : IGroupedReplicationDestinat
         catch (Exception exception)
         {
             return Failed(exception, throttledFailure: false);
+        }
+
+        // In the client's bulk mode rows share a request, and one row that the service does not accept
+        // (a delete whose id has a '/', for example) makes it refuse them all. So a refused row is sent
+        // once more, in a request of its own: then only the bad row fails.
+        async Task<OperationAttempt> SendOperationAsync(
+            CosmosReplicationOperationKind operation,
+            CosmosFamilyMapping family,
+            string documentId,
+            ICosmosSnapshotContainer container,
+            Func<CancellationToken, Task<CosmosTransportResponse>> execute,
+            Func<CancellationToken, Task<CosmosTransportResponse>> executeAlone)
+        {
+            var attempt = await ExecuteAsync(execute);
+            return attempt.Refused && container.SharesRequests
+                ? await ExecuteAsync(executeAlone)
+                : attempt;
+
+            async Task<OperationAttempt> ExecuteAsync(Func<CancellationToken, Task<CosmosTransportResponse>> request)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                context.EnsureOwnership();
+                var result = await ExecuteOperationAsync(operation, family, documentId, request, cancellationToken);
+                Accumulate(result);
+                return result;
+            }
         }
 
         void Accumulate(OperationAttempt attempt)
@@ -562,7 +587,8 @@ internal sealed class CosmosReplicationDestination : IGroupedReplicationDestinat
         double RequestCharge,
         bool Throttled,
         TimeSpan RetryAfter,
-        TimeSpan Elapsed);
+        TimeSpan Elapsed,
+        bool Refused = false);
 
     private async Task<OperationAttempt> ExecuteOperationAsync(
         CosmosReplicationOperationKind operation,
@@ -601,7 +627,8 @@ internal sealed class CosmosReplicationDestination : IGroupedReplicationDestinat
                 charge,
                 statusCode == HttpStatusCode.TooManyRequests,
                 retry,
-                elapsed);
+                elapsed,
+                Refused: statusCode == HttpStatusCode.BadRequest);
         }
 
         var operationElapsed = Stopwatch.GetElapsedTime(started);
@@ -632,7 +659,8 @@ internal sealed class CosmosReplicationDestination : IGroupedReplicationDestinat
             response.RequestCharge,
             response.StatusCode == HttpStatusCode.TooManyRequests,
             response.RetryAfter ?? default,
-            operationElapsed);
+            operationElapsed,
+            Refused: response.StatusCode == HttpStatusCode.BadRequest);
     }
 
     private void EmitMetric(CosmosReplicationOperationMetric metric)

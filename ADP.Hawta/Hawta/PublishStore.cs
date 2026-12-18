@@ -78,6 +78,10 @@ public abstract class PublishStore
     /// <summary>Writes, replacing any existing content. Never the commit — see <see cref="TryCommitNew"/>.</summary>
     public abstract void WriteAllText(string location, string content);
 
+    /// <summary>The same write, given up when the token fires. A store whose writes are quick or cannot be given up ignores it.</summary>
+    public virtual void WriteAllText(string location, string content, CancellationToken cancellationToken) =>
+        WriteAllText(location, content);
+
     /// <summary>
     /// First half of the atomic commit: gets the payload as close to committed as the store allows
     /// <b>without</b> making it visible under its final name.
@@ -97,6 +101,9 @@ public abstract class PublishStore
     /// <see cref="WriteAllText"/> on false — the refusal is the guarantee.
     /// </summary>
     public abstract bool Commit(PendingCommit pending);
+
+    /// <summary>The same commit, given up when the token fires; it may have landed then. A store whose writes are quick or cannot be given up ignores it.</summary>
+    public virtual bool Commit(PendingCommit pending, CancellationToken cancellationToken) => Commit(pending);
 
     /// <summary>Both halves at once, for callers with nothing to do in between.</summary>
     public bool TryCommitNew(string location, string content) => Commit(PrepareCommit(location, content));
@@ -386,8 +393,11 @@ public sealed class BlobPublishStore : PublishStore
         container.GetBlobClient(NameOf(location)).DownloadTo(localPath);
 
     public override void WriteAllText(string location, string content) =>
+        WriteAllText(location, content, CancellationToken.None);
+
+    public override void WriteAllText(string location, string content, CancellationToken cancellationToken) =>
         container.GetBlobClient(NameOf(location))
-            .Upload(new BinaryData(Encoding.UTF8.GetBytes(content)), overwrite: true);
+            .Upload(new BinaryData(Encoding.UTF8.GetBytes(content)), overwrite: true, cancellationToken);
 
     /// <summary>
     /// Writes nothing. A block-blob commit already makes content appear all at once, so a staging
@@ -402,12 +412,14 @@ public sealed class BlobPublishStore : PublishStore
     /// answers 409 <c>BlobAlreadyExists</c> with the incumbent content untouched — measured against
     /// a real container through a container-scoped SAS, not assumed.
     /// </summary>
-    public override bool Commit(PendingCommit pending)
+    public override bool Commit(PendingCommit pending) => Commit(pending, CancellationToken.None);
+
+    public override bool Commit(PendingCommit pending, CancellationToken cancellationToken)
     {
         try
         {
             container.GetBlobClient(NameOf(pending.FinalLocation))
-                .Upload(new BinaryData(Encoding.UTF8.GetBytes(pending.Content)), overwrite: false);
+                .Upload(new BinaryData(Encoding.UTF8.GetBytes(pending.Content)), overwrite: false, cancellationToken);
             return true;
         }
         catch (RequestFailedException exception) when (exception.Status == 409)

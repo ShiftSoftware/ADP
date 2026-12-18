@@ -31,6 +31,25 @@ internal interface ICosmosSnapshotContainer
         string id,
         IReadOnlyList<object?> partitionKey,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// True when the client sends rows together in shared requests (its bulk mode). The service can then
+    /// refuse a whole request because of one row, and every row in it gets that answer.
+    /// </summary>
+    bool SharesRequests => false;
+
+    /// <summary>The same upsert in a request of its own.</summary>
+    Task<CosmosTransportResponse> UpsertAloneAsync(
+        CosmosDocument document,
+        CancellationToken cancellationToken) =>
+        UpsertAsync(document, cancellationToken);
+
+    /// <summary>The same delete in a request of its own.</summary>
+    Task<CosmosTransportResponse> DeleteAloneAsync(
+        string id,
+        IReadOnlyList<object?> partitionKey,
+        CancellationToken cancellationToken) =>
+        DeleteAsync(id, partitionKey, cancellationToken);
 }
 
 internal interface ICosmosSnapshotTransport
@@ -46,30 +65,33 @@ internal sealed class CosmosClientSnapshotTransport(CosmosClient client) : ICosm
 
 internal sealed class CosmosClientSnapshotContainer(Container container) : ICosmosSnapshotContainer
 {
+    public bool SharesRequests => container.Database.Client.ClientOptions.AllowBulkExecution;
+
     public async Task<CosmosTransportResponse> UpsertAsync(
         CosmosDocument document,
         CancellationToken cancellationToken)
     {
-        byte[] bodyBytes;
-        PartitionKey partitionKey;
-        try
-        {
-            var body = new Dictionary<string, object?>(document.Body) { ["id"] = document.Id };
-            bodyBytes = JsonSerializer.SerializeToUtf8Bytes(body);
-            partitionKey = BuildPartitionKey(document.PartitionKey);
-        }
-        catch (Exception exception)
-        {
-            throw new CosmosRequestPreparationException(
-                "The mapped Cosmos document could not be serialized or addressed.",
-                exception);
-        }
-
-        using var stream = new MemoryStream(bodyBytes);
+        var (body, partitionKey) = PrepareUpsert(document);
+        using var stream = new MemoryStream(body);
         using var response = await container.UpsertItemStreamAsync(
             stream,
             partitionKey,
             cancellationToken: cancellationToken);
+
+        return ToResult(response);
+    }
+
+    // The client has no way to switch its bulk mode off for one call. A transactional batch is never
+    // part of a bulk request, so a batch of one row is a request of its own.
+    public async Task<CosmosTransportResponse> UpsertAloneAsync(
+        CosmosDocument document,
+        CancellationToken cancellationToken)
+    {
+        var (body, partitionKey) = PrepareUpsert(document);
+        using var stream = new MemoryStream(body);
+        using var response = await container.CreateTransactionalBatch(partitionKey)
+            .UpsertItemStream(stream)
+            .ExecuteAsync(cancellationToken);
 
         return ToResult(response);
     }
@@ -79,18 +101,7 @@ internal sealed class CosmosClientSnapshotContainer(Container container) : ICosm
         IReadOnlyList<object?> partitionKey,
         CancellationToken cancellationToken)
     {
-        PartitionKey resolvedPartitionKey;
-        try
-        {
-            resolvedPartitionKey = BuildPartitionKey(partitionKey);
-        }
-        catch (Exception exception)
-        {
-            throw new CosmosRequestPreparationException(
-                "The stamped Cosmos partition key could not be addressed.",
-                exception);
-        }
-
+        var resolvedPartitionKey = PrepareDelete(partitionKey);
         using var response = await container.DeleteItemStreamAsync(
             id,
             resolvedPartitionKey,
@@ -98,6 +109,50 @@ internal sealed class CosmosClientSnapshotContainer(Container container) : ICosm
 
         return ToResult(response);
     }
+
+    public async Task<CosmosTransportResponse> DeleteAloneAsync(
+        string id,
+        IReadOnlyList<object?> partitionKey,
+        CancellationToken cancellationToken)
+    {
+        using var response = await container.CreateTransactionalBatch(PrepareDelete(partitionKey))
+            .DeleteItem(id)
+            .ExecuteAsync(cancellationToken);
+
+        return ToResult(response);
+    }
+
+    private static (byte[] Body, PartitionKey PartitionKey) PrepareUpsert(CosmosDocument document)
+    {
+        try
+        {
+            var body = new Dictionary<string, object?>(document.Body) { ["id"] = document.Id };
+            return (JsonSerializer.SerializeToUtf8Bytes(body), BuildPartitionKey(document.PartitionKey));
+        }
+        catch (Exception exception)
+        {
+            throw new CosmosRequestPreparationException(
+                "The mapped Cosmos document could not be serialized or addressed.",
+                exception);
+        }
+    }
+
+    private static PartitionKey PrepareDelete(IReadOnlyList<object?> partitionKey)
+    {
+        try
+        {
+            return BuildPartitionKey(partitionKey);
+        }
+        catch (Exception exception)
+        {
+            throw new CosmosRequestPreparationException(
+                "The stamped Cosmos partition key could not be addressed.",
+                exception);
+        }
+    }
+
+    private static CosmosTransportResponse ToResult(TransactionalBatchResponse response) =>
+        new(response.StatusCode, response.IsSuccessStatusCode, response.RequestCharge, response.RetryAfter, response.ErrorMessage);
 
     private static CosmosTransportResponse ToResult(ResponseMessage response)
     {

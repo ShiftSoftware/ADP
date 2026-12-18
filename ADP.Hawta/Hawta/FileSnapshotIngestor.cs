@@ -18,6 +18,14 @@ public sealed class CsvReadOptions
 {
     public string Delimiter { get; init; } = ",";
 
+    /// <summary>
+    /// The quote character, fixed for the whole file. Left open, DuckDB guesses it from the first
+    /// 20,480 rows. A file whose first quoted value comes later would then fail to load, or keep the
+    /// quote characters inside the value. Set it to an empty string for a feed that never quotes and
+    /// has values that begin with a quote character.
+    /// </summary>
+    public string Quote { get; init; } = "\"";
+
     public bool HasHeader { get; init; } = true;
 
     /// <summary>
@@ -756,7 +764,8 @@ public static class FileSnapshotIngestor
             $"'{GlobEscape(SqlLiteral(filePath))}'",
             $"header={(csv.HasHeader ? "true" : "false")}",
             $"delim='{SqlLiteral(csv.Delimiter)}'",
-            // No sniffing: every column VARCHAR, dialect fully pinned by this config.
+            $"quote='{SqlLiteral(csv.Quote)}'",
+            // No type sniffing: every column VARCHAR.
             "all_varchar=true",
             // A present-but-empty field is the EMPTY STRING, not NULL (nullstr = a control
             // char no feed contains). This is raw-text capture being honest — and it is what

@@ -93,6 +93,47 @@ public sealed class FileSnapshotIngestorTests : IDisposable
         Assert.Equal(7, fixture.Scalar<int>("SELECT \"Quantity\" FROM data.\"Widget\" WHERE \"_PrimaryKey\" = 'X2'"));
     }
 
+    /// <summary>DuckDB looks at 20,480 rows when it guesses the quote character.</summary>
+    private static string RowsBeyondTheSample() =>
+        "Code,Quantity\n" + string.Concat(Enumerable.Range(0, 25_000).Select(i => $"R{i},{i}\n"));
+
+    [Fact]
+    public void FirstQuoteFarDownTheFile_IsStillReadAsAQuote()
+    {
+        var path = WriteFile("late-quote.csv",
+            RowsBeyondTheSample() + "\"late, with a comma\",1\n\"late \"\"quoted\"\" word\",2\n");
+
+        var result = FileSnapshotIngestor.Ingest(fixture.Store, Options(path));
+
+        Assert.Equal(25_002, result.RowsInserted);
+        Assert.Equal(1, fixture.Scalar<int>(
+            "SELECT \"Quantity\" FROM data.\"Widget\" WHERE \"Code\" = 'late, with a comma'"));
+        Assert.Equal(2, fixture.Scalar<int>(
+            "SELECT \"Quantity\" FROM data.\"Widget\" WHERE \"Code\" = 'late \"quoted\" word'"));
+    }
+
+    [Fact]
+    public void FirstQuoteFarDownTheFile_NeverStaysInsideTheValue()
+    {
+        // Without a delimiter inside the quotes a wrong guess does not fail: it changes the value.
+        var path = WriteFile("late-plain-quote.csv", RowsBeyondTheSample() + "\"late\",1\n");
+
+        FileSnapshotIngestor.Ingest(fixture.Store, Options(path));
+
+        Assert.Equal(1, fixture.Scalar<int>("SELECT count(*) FROM data.\"Widget\" WHERE \"Code\" = 'late'"));
+        Assert.Equal(0, fixture.Scalar<int>("SELECT count(*) FROM data.\"Widget\" WHERE contains(\"Code\", '\"')"));
+    }
+
+    [Fact]
+    public void FeedThatNeverQuotes_KeepsAValueThatBeginsWithAQuoteCharacter()
+    {
+        var path = WriteFile("no-quoting.csv", "Code,Quantity\n\"open,1\nB,2\n");
+
+        FileSnapshotIngestor.Ingest(fixture.Store, Options(path, b => b.Csv = new CsvReadOptions { Quote = "" }));
+
+        Assert.Equal(1, fixture.Scalar<int>("SELECT \"Quantity\" FROM data.\"Widget\" WHERE \"Code\" = '\"open'"));
+    }
+
     [Fact]
     public void HeaderlessCsv_UsesConfiguredColumnNames()
     {

@@ -100,6 +100,19 @@ public sealed class SnapshotPublishOptions
     public Action? OnBeforeManifestCommit { get; init; }
 
     /// <summary>
+    /// Throws when the caller no longer holds the write gate. Asked right before the manifest and the pointer
+    /// are written and before each delete of the sweep, because a publish can take minutes and another process may
+    /// publish here by then. Null: the caller has no gate.
+    /// </summary>
+    public Action? OwnershipGuard { get; init; }
+
+    /// <summary>
+    /// How long the write of the manifest, and the one of the pointer, may take. Both become visible to readers, so
+    /// neither may still be on its way when another process takes the gate over.
+    /// </summary>
+    internal TimeSpan VisibleWriteLimit { get; init; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>
     /// Whether the publisher sweeps retention in-process after committing. Leave true unless a
     /// standalone <see cref="SnapshotRetention"/> task owns cleanup for this directory. Running
     /// both is harmless — a sweep is idempotent — but running neither means orphaned parquet
@@ -277,4 +290,11 @@ public sealed record SnapshotPublishResult(
     int ParquetFilesDeleted,
     int FilesSkippedByRetention,
     bool ParquetCleanupSkipped,
-    IReadOnlyList<string> TablesWithNoRows);
+    IReadOnlyList<string> TablesWithNoRows)
+{
+    /// <summary>
+    /// Why <see cref="SnapshotPublishOptions.StableManifestFileName"/> could not be written, or null. The publish is
+    /// complete all the same; readers of that one name see the previous set until the next publish repairs it.
+    /// </summary>
+    public string? StablePointerError { get; init; }
+}

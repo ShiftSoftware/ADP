@@ -88,6 +88,87 @@ public sealed class SnapshotIngestDispatcherOptions
     /// of a three-minute cycle.</para>
     /// </summary>
     public Action<SnapshotFetchProgress>? OnFetched { get; init; }
+
+    /// <summary>The clock of <see cref="SnapshotIngestOutcome.StartedAt"/>. The run records always use the system clock.</summary>
+    public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+
+    /// <summary>
+    /// Reads that ended before this run, by source key: their rows, or their failure. The drain takes each in its
+    /// source's place, like a fetch of its own, and they count against <see cref="MaxBufferedRows"/> until then.
+    /// </summary>
+    internal IReadOnlyDictionary<string, SnapshotFetched>? Prefetched { get; init; }
+
+    /// <summary>Places of <see cref="MaxPerConcurrencyGroup"/> that reads outside this run hold, by group.</summary>
+    internal IReadOnlyDictionary<string, int>? GroupPlacesTaken { get; init; }
+}
+
+/// <summary>How a read ended, as <c>meta.FetchRuns.Outcome</c> records it.</summary>
+internal static class SnapshotFetchOutcome
+{
+    /// <summary>Its rows went to the merge. The run record says how the merge ended.</summary>
+    public const string Merged = "Merged";
+
+    /// <summary>The read threw.</summary>
+    public const string Failed = "Failed";
+
+    /// <summary>The read was cancelled: it took too long, or the process stopped.</summary>
+    public const string Cancelled = "Cancelled";
+
+    /// <summary>The rows were not merged, because the gate was lost or the cycle ended early. The source is due again at once.</summary>
+    public const string ThrownAway = "ThrownAway";
+}
+
+/// <summary>
+/// A read that ended: its rows, or the exception that replaced them. <see cref="StartedAt"/> is read from the system
+/// clock, like the times on every run record; <see cref="AskedAt"/> is the same moment on the clock of the caller.
+/// </summary>
+/// <param name="Outcome">How the read ended when the caller knows better than the exception, as for a read it cancelled.</param>
+internal sealed record SnapshotFetched(
+    SnapshotSourceFetch? Fetch,
+    Exception? Failure,
+    TimeSpan Elapsed,
+    long AccountedRows,
+    DateTime StartedAt,
+    DateTimeOffset AskedAt,
+    string? Outcome = null)
+{
+    /// <summary>
+    /// Runs a source's fetch on the calling thread. Never throws: a failure is the result. <paramref name="rowsBuffered"/>
+    /// gets every change of the rows this read holds in memory, so a caller can keep a total: the increments while it
+    /// runs, then the difference to the final count, or the whole sum back when it fails.
+    /// </summary>
+    public static SnapshotFetched Run(
+        SnapshotSource source, TimeProvider timeProvider, Action<long> rowsBuffered, CancellationToken cancellationToken)
+    {
+        var startedAt = DateTime.UtcNow;
+        var askedAt = timeProvider.GetUtcNow();
+        var elapsed = Stopwatch.StartNew();
+        long reported = 0;
+
+        try
+        {
+            var fetch = source.Fetch!(new SnapshotSourceFetchContext
+            {
+                CancellationToken = cancellationToken,
+                RowsBuffered = count =>
+                {
+                    reported += count;
+                    rowsBuffered(count);
+                },
+            });
+
+            // BufferedRows is the authority; incremental reports are an early view of it. A
+            // fetch that reported nothing is accounted in full right here.
+            rowsBuffered(fetch.BufferedRows - reported);
+            return new SnapshotFetched(fetch, null, elapsed.Elapsed, fetch.BufferedRows, startedAt, askedAt);
+        }
+        catch (Exception exception)
+        {
+            // Nothing survives a faulted fetch, so nothing stays accounted for it.
+            rowsBuffered(-reported);
+            return new SnapshotFetched(null, exception, elapsed.Elapsed, 0, startedAt, askedAt);
+        }
+    }
 }
 
 /// <summary>
@@ -126,7 +207,11 @@ public sealed record SnapshotIngestOutcome(
     SnapshotMergeResult? Merge,
     Exception? Failure,
     TimeSpan Fetch,
-    TimeSpan Drain);
+    TimeSpan Drain)
+{
+    /// <summary>When the source was asked for its rows: the start of the fetch, or of the whole ingest for a one-phase source.</summary>
+    public DateTimeOffset StartedAt { get; init; }
+}
 
 /// <summary>
 /// What the fan-out actually did. The width figures are the ones worth watching: a blocking
@@ -256,8 +341,9 @@ public static class SnapshotIngestDispatcher
                 var fetchElapsed = TimeSpan.Zero;
                 var drainClock = new Stopwatch();
                 var drainStartedAt = default(DateTime);
-                FetchSlot? fetched = null;
+                SnapshotFetched? fetched = null;
                 string? fetchFailureRunId = null;
+                var askedAt = options.TimeProvider.GetUtcNow();
 
                 try
                 {
@@ -272,6 +358,7 @@ public static class SnapshotIngestDispatcher
                         // (one per row) is what makes it stop.
                         fetched = await slot.Task.ConfigureAwait(false);
                         fetchElapsed = fetched.Elapsed;
+                        askedAt = fetched.AskedAt;
 
                         // The buffer is accounted until the drain is DONE with it — it is still in
                         // memory while it stages — and released whichever way the drain ends, or
@@ -348,7 +435,7 @@ public static class SnapshotIngestDispatcher
                 }
 
                 run.SourcesDrained++;
-                onDrained(new SnapshotIngestOutcome(source, merge, failure, fetchElapsed, drainClock.Elapsed));
+                onDrained(new SnapshotIngestOutcome(source, merge, failure, fetchElapsed, drainClock.Elapsed) { StartedAt = askedAt });
             }
         }
         finally
@@ -364,7 +451,7 @@ public static class SnapshotIngestDispatcher
     /// hide the failure it describes, so a record that cannot be written is ignored and the run id
     /// is null. The failure still reaches the caller through <see cref="SnapshotIngestOutcome.Failure"/>.
     /// </summary>
-    private static string? RecordFetchFailure(SnapshotStore store, SnapshotSource source, FetchSlot fetched, Exception failure)
+    private static string? RecordFetchFailure(SnapshotStore store, SnapshotSource source, SnapshotFetched fetched, Exception failure)
     {
         try
         {
@@ -422,38 +509,28 @@ public static class SnapshotIngestDispatcher
 
     /// <summary>
     /// Writes one row to <c>meta.FetchRuns</c>: when the read started and finished, how many rows it
-    /// brought back, whether it threw, and the run it fed. The run's own record in
+    /// brought back, whether it threw, how it ended, and the run it fed. The run's own record in
     /// <c>meta.SyncRuns</c> times only the merge. A row that cannot be written is skipped, because a
     /// timing must never decide the fate of the run it describes.
     /// </summary>
-    private static void RecordFetch(SnapshotStore store, SnapshotSource source, FetchSlot fetched, string? runId)
+    internal static void RecordFetch(SnapshotStore store, SnapshotSource source, SnapshotFetched fetched, string? runId)
     {
         try
         {
             store.Execute(
                 """
-                INSERT INTO meta.FetchRuns ("RunId", "Source", "StartedAt", "FinishedAt", "RowsFetched", "Failed")
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO meta.FetchRuns ("RunId", "Source", "StartedAt", "FinishedAt", "RowsFetched", "Failed", "Outcome")
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 runId, source.Key, fetched.StartedAt, fetched.StartedAt + fetched.Elapsed,
-                fetched.AccountedRows, fetched.Failure is not null);
+                fetched.AccountedRows, fetched.Failure is not null,
+                fetched.Outcome ?? (fetched.Failure is null ? SnapshotFetchOutcome.Merged : SnapshotFetchOutcome.Failed));
         }
         catch
         {
             // Skipped, as above: the run's outcome has already been decided and recorded.
         }
     }
-
-    /// <summary>
-    /// A completed fetch, or the exception that replaced it. The task carrying this never faults.
-    /// <see cref="StartedAt"/> is read from the system clock, like the times on every run record.
-    /// </summary>
-    private sealed record FetchSlot(
-        SnapshotSourceFetch? Fetch,
-        Exception? Failure,
-        TimeSpan Elapsed,
-        long AccountedRows,
-        DateTime StartedAt);
 
     private sealed class Run
     {
@@ -482,7 +559,10 @@ public static class SnapshotIngestDispatcher
             this.options = options;
             this.cancellationToken = cancellationToken;
 
-            Slots = new TaskCompletionSource<FetchSlot>?[options.Sources.Count];
+            foreach (var (group, taken) in options.GroupPlacesTaken ?? new Dictionary<string, int>())
+                groupsInFlight[group] = taken;
+
+            Slots = new TaskCompletionSource<SnapshotFetched>?[options.Sources.Count];
             for (var index = 0; index < options.Sources.Count; index++)
             {
                 if (options.Sources[index].Fetch is null)
@@ -491,12 +571,23 @@ public static class SnapshotIngestDispatcher
                 // RunContinuationsAsynchronously keeps the drain's continuation off the worker's
                 // dedicated thread: without it, SetResult would inline the whole staging + merge
                 // onto a LongRunning thread that is meant to be finishing.
-                Slots[index] = new TaskCompletionSource<FetchSlot>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Slots[index] = new TaskCompletionSource<SnapshotFetched>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                // Read before this run: in memory already, and never admitted again.
+                if (options.Prefetched?.GetValueOrDefault(options.Sources[index].Key) is { } prefetched)
+                {
+                    bufferedRows += prefetched.AccountedRows;
+                    Slots[index]!.SetResult(prefetched);
+                    continue;
+                }
+
                 pending.AddLast(index);
             }
+
+            maxBufferedRows = bufferedRows;
         }
 
-        public TaskCompletionSource<FetchSlot>?[] Slots { get; }
+        public TaskCompletionSource<SnapshotFetched>?[] Slots { get; }
 
         public int SourcesDrained { get; set; }
         public bool StoppedEarly { get; set; }
@@ -614,43 +705,20 @@ public static class SnapshotIngestDispatcher
             {
                 // The thread itself could not be created. The slot MUST still complete or the
                 // drain waits on it forever.
-                completion.TrySetResult(new FetchSlot(null, exception, TimeSpan.Zero, 0, DateTime.UtcNow));
+                completion.TrySetResult(new SnapshotFetched(
+                    null, exception, TimeSpan.Zero, 0, DateTime.UtcNow, options.TimeProvider.GetUtcNow()));
                 ReleaseWorker(group);
             }
         }
 
-        private void Fetch(SnapshotSource source, TaskCompletionSource<FetchSlot> completion, string? group)
+        private void Fetch(SnapshotSource source, TaskCompletionSource<SnapshotFetched> completion, string? group)
         {
-            var startedAt = DateTime.UtcNow;
-            var elapsed = Stopwatch.StartNew();
-            long reported = 0;
-            long accounted = 0;
-            Exception? failure = null;
-
+            SnapshotFetched? fetched = null;
             try
             {
-                var fetch = source.Fetch!(new SnapshotSourceFetchContext
-                {
-                    CancellationToken = cancellationToken,
-                    RowsBuffered = count =>
-                    {
-                        reported += count;
-                        Track(Interlocked.Add(ref bufferedRows, count));
-                    },
-                });
-
-                // BufferedRows is the authority; incremental reports are an early view of it. A
-                // fetch that reported nothing is accounted in full right here.
-                Track(Interlocked.Add(ref bufferedRows, fetch.BufferedRows - reported));
-                accounted = fetch.BufferedRows;
-                completion.TrySetResult(new FetchSlot(fetch, null, elapsed.Elapsed, fetch.BufferedRows, startedAt));
-            }
-            catch (Exception exception)
-            {
-                // Nothing survives a faulted fetch, so nothing stays accounted for it.
-                failure = exception;
-                Interlocked.Add(ref bufferedRows, -reported);
-                completion.TrySetResult(new FetchSlot(null, exception, elapsed.Elapsed, 0, startedAt));
+                fetched = SnapshotFetched.Run(
+                    source, options.TimeProvider, rows => Track(Interlocked.Add(ref bufferedRows, rows)), cancellationToken);
+                completion.TrySetResult(fetched);
             }
             finally
             {
@@ -660,7 +728,8 @@ public static class SnapshotIngestDispatcher
                 // AFTER both, so the width this line reports is the width that now exists — this
                 // fetch retired and its replacement already started. Reporting before the pump
                 // would print a trough that never happened.
-                Narrate(source, elapsed.Elapsed, accounted, failure);
+                if (fetched is not null)
+                    Narrate(source, fetched.Elapsed, fetched.AccountedRows, fetched.Failure);
             }
         }
 

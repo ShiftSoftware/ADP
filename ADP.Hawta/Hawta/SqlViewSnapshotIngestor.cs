@@ -28,6 +28,12 @@ public sealed class SqlViewSnapshotIngestorOptions
 
     public int CommandTimeoutSeconds { get; init; } = 600;
 
+    /// <summary>
+    /// How long after a cancel it is sent to the command once more. A driver ignores a cancel that reaches the command
+    /// just before it starts. For tests.
+    /// </summary>
+    internal TimeSpan CancelAgainAfter { get; init; } = TimeSpan.FromSeconds(1);
+
     public required SnapshotMergeOptions MergeOptions { get; init; }
 }
 
@@ -92,6 +98,13 @@ public static class SqlViewSnapshotIngestor
     /// <summary>
     /// Connect, execute and drain into memory. Split out from the overload above so a caller can
     /// hold the buffer on its own — tests and diagnostics want the row set, not the carrier.
+    ///
+    /// <para>A cancel reaches the command too (<see cref="DbCommand.Cancel"/>), so it also stops a
+    /// read that still waits for its first row. The cancel runs on another thread, because a driver
+    /// may wait in it. The command then fails with an error of its own, which is reported as the
+    /// cancel it is. A cancel during the connect stops the read before the command runs. One that
+    /// reaches the command just before it starts is ignored by the driver, so it is sent once more
+    /// (<see cref="SqlViewSnapshotIngestorOptions.CancelAgainAfter"/>) while the read has not ended.</para>
     /// </summary>
     public static BufferedRowSet Fetch(
         Func<DbConnection> connect,
@@ -99,6 +112,7 @@ public static class SqlViewSnapshotIngestor
         CancellationToken cancellationToken = default,
         Action<int>? onRowsBuffered = null)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         using var sourceConnection = connect();
         if (sourceConnection.State != ConnectionState.Open)
             sourceConnection.Open();
@@ -107,8 +121,55 @@ public static class SqlViewSnapshotIngestor
         command.CommandText = options.SelectSql;
         command.CommandTimeout = options.CommandTimeoutSeconds;
 
-        using var reader = command.ExecuteReader();
-        return BufferedRowSet.Drain(reader, cancellationToken, onRowsBuffered);
+        var ended = new ReadEnded();
+        using var cancelTheCommand = cancellationToken.Register(
+            () => _ = Task.Run(() => CancelAsync(command, ended, options.CancelAgainAfter)));
+
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var reader = command.ExecuteReader();
+            return BufferedRowSet.Drain(reader, cancellationToken, onRowsBuffered);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException && cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException("The read was cancelled.", exception, cancellationToken);
+        }
+        finally
+        {
+            ended.Set();
+        }
+    }
+
+    private sealed class ReadEnded
+    {
+        private int ended;
+
+        public bool IsSet => Volatile.Read(ref ended) == 1;
+
+        public void Set() => Volatile.Write(ref ended, 1);
+    }
+
+    private static async Task CancelAsync(DbCommand command, ReadEnded ended, TimeSpan againAfter)
+    {
+        for (var attempt = 1; attempt <= 2 && !ended.IsSet; attempt++)
+        {
+            if (attempt == 2)
+            {
+                await Task.Delay(againAfter).ConfigureAwait(false);
+                if (ended.IsSet)
+                    return;
+            }
+
+            try
+            {
+                command.Cancel();
+            }
+            catch
+            {
+                // The command ended or was disposed meanwhile; then there is nothing left to cancel.
+            }
+        }
     }
 
     /// <summary>

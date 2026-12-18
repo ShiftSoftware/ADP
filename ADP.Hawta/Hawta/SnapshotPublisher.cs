@@ -338,16 +338,18 @@ public static class SnapshotPublisher
         if (exported.Count == 0 && previousPath is not null && !catalogChanged && !stampsChanged)
         {
             // Self-heal only: a pointer lost to a crash (or never written, on an estate published
-            // before it existed) comes back on the next cycle. Rewriting it unconditionally would
-            // churn its timestamp every publish cadence for no reader benefit.
-            if (options.StableManifestFileName is not null
-                && !publishStore.Exists(publishStore.Resolve(options.StableManifestFileName)))
-            {
-                RefreshStablePointer(options, publishStore, previousPath);
-            }
+            // before it existed), and one that an earlier publish could not move, come right on the next
+            // cycle. Rewriting it unconditionally would churn its timestamp every publish cadence for no
+            // reader benefit.
+            var repairError = StablePointerNames(options, publishStore, previousPath)
+                ? null
+                : RefreshStablePointer(options, publishStore, previousPath);
 
             return new SnapshotPublishResult(publishId, SnapshotPublishStatus.SkippedNoChanges,
-                PublishPath.FileName(previousPath), exported, reused, 0, 0, 0, false, noRows);
+                PublishPath.FileName(previousPath), exported, reused, 0, 0, 0, false, noRows)
+            {
+                StablePointerError = repairError,
+            };
         }
 
         // Alphabetical, so the manifest's table order is stable across configuration changes.
@@ -358,10 +360,28 @@ public static class SnapshotPublisher
         WriteManifest(store, manifestPath, options, publishStore, publishId, stamp, manifest, sourceStamps,
             options.OnBeforeManifestCommit);
 
-        RefreshStablePointer(options, publishStore, manifestPath);
+        // From here on the publish is done, whatever happens to the pointer and the sweep.
+        var pointerError = RefreshStablePointer(options, publishStore, manifestPath);
 
         var retention = options.RetentionEnabled
-            ? SnapshotRetention.Sweep(new SnapshotRetentionOptions
+            ? Sweep(options, publishStore)
+            : new SnapshotRetentionResult(0, 0, 0, 0, CleanupSkipped: false);
+
+        return new SnapshotPublishResult(publishId, SnapshotPublishStatus.Published, manifestFile,
+            exported, reused, retention.ManifestsDeleted, retention.ParquetFilesDeleted,
+            retention.Skipped, retention.CleanupSkipped, noRows)
+        {
+            StablePointerError = pointerError,
+        };
+    }
+
+    private static SnapshotRetentionResult Sweep(SnapshotPublishOptions options, PublishStore publishStore)
+    {
+        var guard = options.OwnershipGuard;
+        var delete = options.RetentionDelete ?? publishStore.Delete;
+        try
+        {
+            return SnapshotRetention.Sweep(new SnapshotRetentionOptions
             {
                 PublishDirectory = options.PublishDirectory,
                 Store = publishStore,
@@ -371,13 +391,19 @@ public static class SnapshotPublisher
                 // in-process sweep does not need a floor. A standalone sweeper does — see
                 // SnapshotRetention's remarks.
                 MinimumAge = options.RetentionMinimumAge,
-                Delete = options.RetentionDelete,
-            })
-            : new SnapshotRetentionResult(0, 0, 0, 0, CleanupSkipped: false);
-
-        return new SnapshotPublishResult(publishId, SnapshotPublishStatus.Published, manifestFile,
-            exported, reused, retention.ManifestsDeleted, retention.ParquetFilesDeleted,
-            retention.Skipped, retention.CleanupSkipped, noRows);
+                Delete = path =>
+                {
+                    // Without the gate another process may be publishing here, and its new files look
+                    // like orphans until its manifest is written.
+                    guard?.Invoke();
+                    return delete(path);
+                },
+            });
+        }
+        catch (OperationCanceledException) when (guard is not null)
+        {
+            return new SnapshotRetentionResult(0, 0, 0, 0, CleanupSkipped: true);
+        }
     }
 
     // ---- Change signature --------------------------------------------------------------------
@@ -873,13 +899,30 @@ public static class SnapshotPublisher
         // ordering IS the atomicity, and it is exactly what the publish-kill drill asserts.
         onBeforeManifestCommit?.Invoke();
 
+        // The last look at the gate before anything becomes visible: the export above can take minutes.
+        // And a limit for the write, so that it cannot land long after the gate was lost.
+        options.OwnershipGuard?.Invoke();
+        using var limit = new CancellationTokenSource(options.VisibleWriteLimit);
+
         // THE ATOMIC COMMIT. The fully-built manifest appears under its final name in exactly one
         // operation -- a rename on a filesystem, a conditional PUT (If-None-Match: *) on blob, both
         // of which REFUSE an existing name rather than replacing it. Measured on a real container:
         // the second conditional PUT is rejected 409 BlobAlreadyExists with the first content
         // intact. Falling back to an unconditional write here would silently destroy the guarantee
         // that a consumer never observes a half-published set.
-        if (!publishStore.Commit(pending))
+        bool committed;
+        try
+        {
+            committed = publishStore.Commit(pending, limit.Token);
+        }
+        catch (OperationCanceledException exception) when (limit.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"'{manifestPath}' was not written within {options.VisibleWriteLimit.TotalSeconds:F0} s. If it landed after " +
+                "all, it is a complete set, and the next publish starts from it.", exception);
+        }
+
+        if (!committed)
         {
             throw new IOException(
                 $"'{manifestPath}' already exists, so this publish did not commit. The publish stamp is " +
@@ -896,26 +939,47 @@ public static class SnapshotPublisher
     /// <para>Contained rather than fatal: the versioned manifest is already committed and IS the
     /// publish. A failure here leaves consumers on the previous complete set (whose files
     /// retention still protects) and the next publish retries — losing the publish over a
-    /// convenience copy would be the wrong trade.</para>
+    /// convenience copy would be the wrong trade. Returns why it failed, or null.</para>
     /// </summary>
-    private static void RefreshStablePointer(
+    private static string? RefreshStablePointer(
         SnapshotPublishOptions options, PublishStore publishStore, string manifestPath)
     {
         if (options.StableManifestFileName is null)
-            return;
+            return null;
 
         try
         {
+            var manifest = publishStore.ReadAllText(manifestPath);
+
             // Unconditional overwrite, unlike the commit above: this pointer is MEANT to move, and
-            // it is a copy of an already-committed manifest rather than the commit itself.
-            publishStore.WriteAllText(
-                publishStore.Resolve(options.StableManifestFileName),
-                publishStore.ReadAllText(manifestPath));
+            // it is a copy of an already-committed manifest rather than the commit itself. So it must not
+            // be written late: after the gate was lost it could replace a newer one.
+            options.OwnershipGuard?.Invoke();
+            using var limit = new CancellationTokenSource(options.VisibleWriteLimit);
+            publishStore.WriteAllText(publishStore.Resolve(options.StableManifestFileName), manifest, limit.Token);
+            return null;
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
-                                              or Azure.RequestFailedException)
+        catch (Exception exception)
         {
-            // Next publish retries. The committed versioned manifest stands either way.
+            return exception.Message;
+        }
+    }
+
+    /// <summary>Whether the pointer is a copy of this manifest. Anything else, also one that cannot be read, is written again.</summary>
+    private static bool StablePointerNames(SnapshotPublishOptions options, PublishStore publishStore, string manifestPath)
+    {
+        if (options.StableManifestFileName is null)
+            return true;
+
+        try
+        {
+            var pointer = PublishedSnapshot.Read(publishStore, publishStore.Resolve(options.StableManifestFileName));
+            return PublishPath.FileName(manifestPath).Equals(
+                $"{options.SnapshotName}-{pointer.PublishId}{PublishedSnapshot.Extension}", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
         }
     }
 

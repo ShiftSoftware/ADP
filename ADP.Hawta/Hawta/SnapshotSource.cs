@@ -39,6 +39,12 @@ public sealed class SnapshotSource
     public required TimeSpan Cadence { get; init; }
 
     /// <summary>
+    /// The hours in which this source is read less often than <see cref="Cadence"/> says, because its rows hardly
+    /// ever change then. Null, the default: the cadence counts day and night.
+    /// </summary>
+    public SnapshotQuietHours? QuietHours { get; init; }
+
+    /// <summary>
     /// Runs the full pull → stage → merge for this source and returns the merge result.
     /// Called under the write gate, on the dispatcher's single thread. The delegate owns
     /// source connectivity (SQL connection, file path) and its own merge options.
@@ -116,6 +122,20 @@ public sealed class SnapshotSource
     /// fan-out, so making them slower is not a silent trade.</para>
     /// </summary>
     public string? ConcurrencyGroup { get; init; }
+
+    /// <summary>
+    /// Lets the read of this source go on between cycles, so that a slow remote box holds up no other work. A cycle
+    /// merges the rows of a read that has ended and starts the due reads, but never waits for one. Only for a
+    /// <see cref="Fetch"/> source whose table does not have to change together with the tables of other sources,
+    /// because its rows arrive when its own read ends.
+    ///
+    /// <para>Off by default. Only <see cref="SnapshotAgentLoop.RunAsync"/> uses it, and only with
+    /// <see cref="SnapshotAgentOptions.IngestDegree"/> above 1 and, when the loop has a write gate, with
+    /// <see cref="SnapshotAgentOptions.KeepGate"/>. The first cycle after a start still waits for every read, so its
+    /// publish is complete. A read that takes longer than 30 minutes in all is cancelled and recorded as failed; it keeps
+    /// its place in the limits until it has really ended.</para>
+    /// </summary>
+    public bool ReadBetweenCycles { get; init; }
 
     /// <summary>True when this source was built with the synchronous <see cref="Ingest"/> delegate.</summary>
     public bool HasSynchronousIngest { get; private set; }

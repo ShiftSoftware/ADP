@@ -262,6 +262,7 @@ public static class SourceConfigFingerprint
         Add("path", options.FilePath);
         Add("format", options.Format);
         Add("delimiter", options.Csv.Delimiter);
+        Add("quote", options.Csv.Quote);
         Add("hasHeader", options.Csv.HasHeader);
         Add("nullPadding", options.Csv.NullPadding);
         foreach (var name in options.Csv.ColumnNames ?? [])

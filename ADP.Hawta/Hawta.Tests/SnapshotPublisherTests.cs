@@ -88,10 +88,15 @@ public sealed class PublisherFixture : IDisposable
             new SnapshotMergeOptions { Source = GadgetSource.Key, DeletesEnabled = true });
     }
 
-    public SnapshotPublishResult Publish(bool force = false, int keepPublishes = 3, Action? onBeforeManifestCommit = null) =>
+    public SnapshotPublishResult Publish(
+        bool force = false, int keepPublishes = 3, Action? onBeforeManifestCommit = null,
+        Action? ownershipGuard = null, PublishStore? store = null) =>
         SnapshotPublisher.Publish(Store, new SnapshotPublishOptions
         {
             PublishDirectory = PublishDirectory,
+            Store = store,
+            OwnershipGuard = ownershipGuard,
+            VisibleWriteLimit = store is null ? TimeSpan.FromSeconds(60) : TimeSpan.FromMilliseconds(50),
             SnapshotName = SnapshotName,
             Tables = [Widget, Gadget],
             Sources = Sources,
@@ -609,6 +614,114 @@ public class SnapshotPublisherTests : IDisposable
         Assert.Equal(SnapshotPublishStatus.SkippedNoChanges, second.Status);
         Assert.True(File.Exists(stablePath));
         Assert.Equal(first.PublishId, PublishedSnapshot.Read(stablePath).PublishId);
+    }
+
+    [Fact]
+    public void APublishThatLostTheGate_MakesNothingVisible()
+    {
+        fx.MergeWidgets(("W1", "alpha", 1));
+        var first = fx.Publish();
+        fx.MergeWidgets(("W1", "alpha", 2));
+
+        Assert.Throws<OperationCanceledException>(() => fx.Publish(ownershipGuard: Lost));
+
+        Assert.Equal(first.ManifestFile, Assert.Single(fx.Manifests()));
+        Assert.Equal(first.PublishId, PublishedSnapshot.Read(Path.Combine(fx.PublishDirectory, "latest.json")).PublishId);
+        Assert.Equal(SnapshotPublishStatus.Published, fx.Publish().Status);
+    }
+
+    [Fact]
+    public void AGateLostAfterTheManifest_LeavesThePublishDone_AndTheNextOneRepairsThePointer()
+    {
+        fx.MergeWidgets(("W1", "alpha", 1));
+        var first = fx.Publish();
+        var stablePath = Path.Combine(fx.PublishDirectory, "latest.json");
+        var deletes = 0;
+        fx.RetentionDelete = _ => ++deletes > 0;
+        for (var quantity = 2; quantity < 4; quantity++)
+        {
+            fx.MergeWidgets(("W1", "alpha", quantity));
+            fx.Publish();
+        }
+
+        // The fourth set: retention would now delete the first one, but not without the gate.
+        fx.MergeWidgets(("W1", "alpha", 4));
+        var asked = 0;
+        var fourth = fx.Publish(ownershipGuard: () => { if (++asked > 1) Lost(); });
+
+        Assert.Equal(SnapshotPublishStatus.Published, fourth.Status);
+        Assert.NotNull(fourth.StablePointerError);
+        Assert.Equal(fourth.ManifestFile, fx.Manifests()[0]);
+        Assert.NotEqual(fourth.PublishId, PublishedSnapshot.Read(stablePath).PublishId);
+        Assert.Equal(0, deletes);
+        Assert.Contains(first.ManifestFile, fx.Manifests());
+
+        // Nothing changed since, and the pointer is there. It still has to move.
+        var next = fx.Publish(ownershipGuard: () => { });
+        Assert.Equal(SnapshotPublishStatus.SkippedNoChanges, next.Status);
+        Assert.Null(next.StablePointerError);
+        Assert.Equal(fourth.PublishId, PublishedSnapshot.Read(stablePath).PublishId);
+    }
+
+    [Fact]
+    public void AWriteThatGetsNoAnswer_IsGivenUp_AndOnlyTheManifestCounts()
+    {
+        var store = new SilentStore(new LocalPublishStore(fx.PublishDirectory));
+        fx.MergeWidgets(("W1", "alpha", 1));
+
+        store.SilentManifest = true;
+        Assert.Throws<TimeoutException>(() => fx.Publish(store: store));
+        Assert.Empty(fx.Manifests());
+
+        store.SilentManifest = false;
+        store.SilentPointer = true;
+        var published = fx.Publish(store: store);
+        Assert.Equal(SnapshotPublishStatus.Published, published.Status);
+        Assert.NotNull(published.StablePointerError);
+        Assert.Single(fx.Manifests());
+    }
+
+    private static void Lost() => throw new OperationCanceledException("The gate is lost (simulated).");
+
+    /// <summary>A local store whose two visible writes can be made to wait for an answer that never comes.</summary>
+    private sealed class SilentStore(PublishStore inner) : PublishStore
+    {
+        public bool SilentManifest { get; set; }
+        public bool SilentPointer { get; set; }
+
+        public override bool Commit(PendingCommit pending, CancellationToken cancellationToken)
+        {
+            WaitInVain(SilentManifest, cancellationToken);
+            return inner.Commit(pending);
+        }
+
+        public override void WriteAllText(string location, string content, CancellationToken cancellationToken)
+        {
+            WaitInVain(SilentPointer, cancellationToken);
+            inner.WriteAllText(location, content);
+        }
+
+        private static void WaitInVain(bool silent, CancellationToken cancellationToken)
+        {
+            if (!silent)
+                return;
+            Assert.True(cancellationToken.WaitHandle.WaitOne(TimeSpan.FromSeconds(10)), "Nobody gave the write up.");
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        public override string Root => inner.Root;
+        public override void EnsureReady() => inner.EnsureReady();
+        public override IReadOnlyList<PublishEntry> List(string? relativePrefix = null) => inner.List(relativePrefix);
+        public override bool Exists(string location) => inner.Exists(location);
+        public override string ReadAllText(string location) => inner.ReadAllText(location);
+        public override void WriteAllText(string location, string content) => inner.WriteAllText(location, content);
+        public override PendingCommit PrepareCommit(string location, string content) => inner.PrepareCommit(location, content);
+        public override bool Commit(PendingCommit pending) => inner.Commit(pending);
+        public override bool Delete(string location) => inner.Delete(location);
+        public override DateTime? LastWriteUtc(string location) => inner.LastWriteUtc(location);
+        public override bool BulkWriteNeedsStaging => inner.BulkWriteNeedsStaging;
+        public override void PromoteStaged(string stagingLocation, string finalLocation) => inner.PromoteStaged(stagingLocation, finalLocation);
+        public override void EnsureFolderFor(string location) => inner.EnsureFolderFor(location);
     }
 
     [Fact]

@@ -6,8 +6,8 @@ namespace ShiftSoftware.ADP.Hawta.Tests;
 
 /// <summary>
 /// The loop with a real write gate, against Azurite: what a cycle records about the gate and its
-/// hand-off, and taking back a gate that the same loop left active. Skipped when Azurite is not
-/// listening on 127.0.0.1:10000.
+/// hand-off, taking back a gate that the same loop left active, and going on after a silent end. Skipped
+/// when Azurite is not listening on 127.0.0.1:10000.
 /// </summary>
 public sealed class SnapshotAgentLoopWriteGateTests : IDisposable
 {
@@ -38,7 +38,7 @@ public sealed class SnapshotAgentLoopWriteGateTests : IDisposable
         }
     }
 
-    private static async Task<SnapshotWriteGateOptions> GateAsync(TimeSpan? handoffLimit = null)
+    private static async Task<SnapshotWriteGateOptions> GateAsync(TimeSpan? handoffLimit = null, TimeSpan? takeOverAfter = null)
     {
         var options = new SnapshotWriteGateOptions
         {
@@ -47,13 +47,24 @@ public sealed class SnapshotAgentLoopWriteGateTests : IDisposable
             LeaseDuration = TimeSpan.FromSeconds(15),
             RenewInterval = TimeSpan.FromSeconds(5),
             HandoffOperationTimeout = handoffLimit ?? TimeSpan.FromSeconds(7),
+            TakeOverAfter = takeOverAfter,
+            MinimumTakeOverAfter = TimeSpan.FromSeconds(1),
         };
         await new BlobContainerClient(DevelopmentStorage, options.ContainerName)
             .CreateIfNotExistsAsync(cancellationToken: TestContext.Current.CancellationToken);
         return options;
     }
 
-    private SnapshotAgentLoop Loop(SnapshotWriteGateOptions gate, Action? duringIngest = null) =>
+    /// <summary>What a holder of another process leaves when it ends in the middle of its work, once its lease ran out.</summary>
+    private static Task EndAnotherHolderSilentlyAsync(SnapshotWriteGateOptions gate) =>
+        new BlobContainerClient(DevelopmentStorage, gate.ContainerName)
+            .GetBlobClient(gate.GateName)
+            .UploadAsync(WriteGateMarkerCodec.Active("another-holder", DateTimeOffset.UtcNow), overwrite: true,
+                TestContext.Current.CancellationToken);
+
+    private SnapshotAgentLoop Loop(
+        SnapshotWriteGateOptions gate, Action? duringIngest = null, List<SnapshotAgentEvent>? events = null,
+        TimeSpan? publishCadence = null) =>
         new(new SnapshotAgentOptions
         {
             Registry = new SourceRegistry(
@@ -85,8 +96,10 @@ public sealed class SnapshotAgentLoopWriteGateTests : IDisposable
             WriteDatabasePath = Path.Combine(root, "write.duckdb"),
             PublishDirectory = Path.Combine(root, "publish"),
             SnapshotName = "agent-gate-test",
-            PublishCadence = TimeSpan.FromMinutes(1),
+            PublishCadence = publishCadence ?? TimeSpan.FromMinutes(1),
             WriteGate = gate,
+            OnEvent = entry => events?.Add(entry),
+            RunLog = new SnapshotRunLogOptions { Store = new LocalPublishStore(Path.Combine(root, "run-log")) },
         }, cosmosClient: null);
 
     private static object? Cell(SnapshotAgentLoop loop, string column, string cycleId) =>
@@ -117,10 +130,7 @@ public sealed class SnapshotAgentLoopWriteGateTests : IDisposable
         using var loop = Loop(gate);
         await loop.RunCycleAsync(TestContext.Current.CancellationToken); // opens the store
 
-        await new BlobContainerClient(DevelopmentStorage, gate.ContainerName)
-            .GetBlobClient(gate.GateName)
-            .UploadAsync(WriteGateMarkerCodec.Active("another-holder", DateTimeOffset.UtcNow), overwrite: true,
-                TestContext.Current.CancellationToken);
+        await EndAnotherHolderSilentlyAsync(gate);
 
         var refusal = await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(
             () => loop.RunSourceOnceAsync("widgets", TestContext.Current.CancellationToken));
@@ -218,5 +228,97 @@ public sealed class SnapshotAgentLoopWriteGateTests : IDisposable
             "SELECT count(*) FROM meta.CycleRuns WHERE \"Outcome\" = 'RecoveryRequired'")));
         Assert.Equal(0L, Convert.ToInt64(loop.Store.ExecuteScalar(
             "SELECT count(*) FROM meta.CycleRuns WHERE \"GateRecovered\"")));
+    }
+
+    [Fact]
+    public async Task AfterASilentEndOfAnotherProcess_TheLoopWaits_ThenBeginsAgainFromThePublishedSet()
+    {
+        Assert.SkipWhen(!AzuriteIsRunning(), "Azurite is not running on 127.0.0.1:10000.");
+        var gate = await GateAsync(takeOverAfter: TimeSpan.FromSeconds(3));
+        var events = new List<SnapshotAgentEvent>();
+        using var loop = Loop(gate, events: events, publishCadence: TimeSpan.Zero);
+        await loop.RunCycleAsync(TestContext.Current.CancellationToken);
+        loop.Store!.Execute("CREATE TABLE data.OldDatabase (\"Id\" INTEGER)");
+        var firstBoot = loop.BootId;
+        await EndAnotherHolderSilentlyAsync(gate);
+
+        for (var look = 0; look < 3; look++)
+        {
+            var waiting = await loop.RunCycleAsync(TestContext.Current.CancellationToken);
+            Assert.False(waiting.GateAcquired);
+        }
+
+        Assert.Equal(3L, Convert.ToInt64(loop.Store.ExecuteScalar(
+            "SELECT count(*) FROM meta.CycleRuns WHERE \"Outcome\" = 'WaitingToTakeOver'")));
+        Assert.Single(events, entry => entry.Message.Contains("takes over in", StringComparison.Ordinal));
+        Assert.Equal(firstBoot, loop.BootId);
+
+        await Task.Delay(TimeSpan.FromSeconds(3.5), TestContext.Current.CancellationToken);
+        var cycle = await loop.RunCycleAsync(TestContext.Current.CancellationToken);
+
+        Assert.True(cycle.ColdStartRebuild);
+        Assert.Single(cycle.Sources); // read again, long before its interval is over
+        Assert.Equal(true, Cell(loop, "GateTookOver", cycle.CycleId!));
+        Assert.Equal(0L, Convert.ToInt64(loop.Store.ExecuteScalar(
+            "SELECT count(*) FROM information_schema.tables WHERE table_name = 'OldDatabase'")));
+        Assert.Equal(1L, Convert.ToInt64(loop.Store.ExecuteScalar("SELECT count(*) FROM data.\"Widget\"")));
+
+        // The history of the old database is in the run log, under the old boot id.
+        Assert.NotEqual(firstBoot, loop.BootId);
+        Assert.StartsWith(loop.BootId, cycle.CycleId, StringComparison.Ordinal);
+        var runLog = Path.Combine(root, "run-log").Replace('\\', '/');
+        Assert.Equal(3L, Convert.ToInt64(loop.Store.ExecuteScalar(
+            $"SELECT count(*) FROM read_parquet('{runLog}/cycle-runs/*/{firstBoot}.parquet') WHERE \"Outcome\" = 'WaitingToTakeOver'")));
+        Assert.Equal(1L, Convert.ToInt64(loop.Store.ExecuteScalar(
+            $"SELECT count(*) FROM read_parquet('{runLog}/cycle-runs/*/{loop.BootId}.parquet') WHERE \"CycleId\" = '{cycle.CycleId}'")));
+
+        var next = await loop.RunCycleAsync(TestContext.Current.CancellationToken);
+        Assert.False(next.ColdStartRebuild);
+        Assert.Equal(false, Cell(loop, "GateTookOver", next.CycleId!));
+    }
+
+    [Fact]
+    public async Task AfterItsOwnSilentEnd_TheLoopTakesOver_AndKeepsItsDatabase()
+    {
+        Assert.SkipWhen(!AzuriteIsRunning(), "Azurite is not running on 127.0.0.1:10000.");
+        // The first cycle fails, and with a limit of 1 ms its hand-off fails too: nobody can say that its work stopped.
+        var publish = Path.Combine(root, "publish");
+        var fail = true;
+        using var loop = Loop(
+            await GateAsync(handoffLimit: TimeSpan.FromMilliseconds(1), takeOverAfter: TimeSpan.FromSeconds(2)),
+            duringIngest: () =>
+            {
+                if (!fail)
+                    return;
+                fail = false;
+                if (Directory.Exists(publish))
+                    Directory.Delete(publish, recursive: true);
+                File.WriteAllText(publish, "not a directory");
+            });
+        await Assert.ThrowsAnyAsync<Exception>(() => loop.RunCycleAsync(TestContext.Current.CancellationToken));
+        var boot = loop.BootId;
+        File.Delete(publish);
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(45);
+        var tookOver = false;
+        while (!tookOver && DateTime.UtcNow < deadline)
+        {
+            try
+            {
+                await loop.RunSourceOnceAsync("widgets", TestContext.Current.CancellationToken);
+                await Task.Delay(1000, TestContext.Current.CancellationToken);
+            }
+            catch (SnapshotWriteGateRecoveryRequiredException exception)
+            {
+                Assert.Equal(SnapshotWriteGateFailureKind.HandoffFailed, exception.Kind); // it worked, and 1 ms is too short again
+                tookOver = true;
+            }
+        }
+
+        Assert.Equal(1L, Convert.ToInt64(loop.Store!.ExecuteScalar(
+            "SELECT count(*) FROM meta.CycleRuns WHERE \"GateTookOver\" AND \"Outcome\" = 'Ran' AND NOT \"ColdStart\"")));
+        Assert.Equal(1L, Convert.ToInt64(loop.Store.ExecuteScalar(
+            "SELECT count(*) FROM meta.CycleRuns WHERE \"Outcome\" = 'Failed'"))); // the same database as before
+        Assert.Equal(boot, loop.BootId);
     }
 }

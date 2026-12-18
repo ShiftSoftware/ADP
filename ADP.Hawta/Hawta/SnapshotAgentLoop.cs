@@ -73,6 +73,36 @@ public sealed class SnapshotAgentOptions
     /// </summary>
     public SnapshotWriteGateOptions? WriteGate { get; init; }
 
+    /// <summary>
+    /// The process keeps the write gate from its first cycle until <see cref="SnapshotAgentLoop.RunAsync"/> ends, and
+    /// another process waits until then. The marker still says whether a cycle runs: active at its start, clean at its
+    /// end. So a process that is stopped between two cycles leaves a clean marker, and the next one begins at once.
+    /// <see cref="SnapshotAgentLoop.RunAsync"/> then also cleans up the main published set every
+    /// <see cref="CleanupCadence"/>, because no other job can take the gate any more.
+    ///
+    /// <para>Off by default: every cycle takes the gate and hands it back. Needs a <see cref="WriteGate"/> with
+    /// <see cref="SnapshotWriteGateOptions.TakeOverAfter"/>, because a process that ends inside a cycle leaves the marker
+    /// active. <see cref="SnapshotAgentLoop.RunCycleAsync"/> and <see cref="SnapshotAgentLoop.RunSourceOnceAsync"/> do
+    /// not use it.</para>
+    ///
+    /// <para>When the gate is lost, the reads between cycles are thrown away. When it is held again and another holder
+    /// worked in between, the loop deletes its write database and begins again from the published set, because the
+    /// other holder's rows are newer.</para>
+    /// </summary>
+    public bool KeepGate { get; init; }
+
+    /// <summary>With <see cref="KeepGate"/>: how often the loop cleans up the main published set (<see cref="SnapshotRetention"/>).</summary>
+    public TimeSpan CleanupCadence { get; init; } = TimeSpan.FromMinutes(30);
+
+    /// <summary>With <see cref="KeepGate"/>: what the cleanup keeps by age. See <see cref="SnapshotRetentionOptions.MinimumAge"/>.</summary>
+    public TimeSpan CleanupMinimumAge { get; init; } = TimeSpan.FromMinutes(45);
+
+    /// <summary>How long a read between cycles may take in all (<see cref="SnapshotSource.ReadBetweenCycles"/>). Then it is cancelled and recorded as failed.</summary>
+    internal TimeSpan ReadTimeLimit { get; init; } = TimeSpan.FromMinutes(30);
+
+    /// <summary>How long a stop waits for the reads between cycles after it cancelled them.</summary>
+    internal TimeSpan ReadStopWait { get; init; } = TimeSpan.FromSeconds(5);
+
     /// <summary>Per-table parquet export sort, passed through to the publisher.</summary>
     public IReadOnlyDictionary<string, IReadOnlyList<string>>? SortColumns { get; init; }
 
@@ -97,7 +127,12 @@ public sealed class SnapshotAgentOptions
     ///
     /// <para><b>1 — the default — is exactly today's behaviour</b>, so adopting this package
     /// changes nothing until a host opts in, and setting the host's knob back to 1 is the kill
-    /// switch: production drops to serial fetching with a config change and no redeploy.</para>
+    /// switch: production drops to serial fetching with a config change and no redeploy. 1 also
+    /// switches <see cref="SnapshotSource.ReadBetweenCycles"/> off.</para>
+    ///
+    /// <para>Reads between cycles share it with the cycle's own fetches: a cycle gets what they leave,
+    /// and at least 1. The same holds for <see cref="IngestMaxBufferedRows"/> and
+    /// <see cref="IngestMaxPerConcurrencyGroup"/>.</para>
     /// </summary>
     public int IngestDegree { get; init; } = 1;
 
@@ -237,12 +272,32 @@ public sealed class SnapshotAgentLoop : IDisposable
     // run tables are stamped with DateTime.UtcNow, and the "since boot" filter has to speak the
     // same clock. The first flush is due at once, so the first cycle after a boot leaves a trace;
     // after that the cadence applies. Cadence arithmetic uses the TimeProvider like the rest.
-    private readonly DateTime bootStartedAt = DateTime.UtcNow;
-    private readonly string bootId;
+    private DateTime bootStartedAt = DateTime.UtcNow;
+    private string bootId;
     private DateTimeOffset nextRunLogFlush = DateTimeOffset.MinValue;
     private DateTime? runLogFlushedThrough;
     private DateOnly? runLogPrunedOn;
     private long cycleSequence;
+
+    // The gate's last holder of this loop. A marker with another id means that someone else worked since.
+    private string? lastHolderId;
+    // Another process worked last, so the write database is out of date. Stays set until it is deleted.
+    private bool startOver;
+    // The holder whose silent end this loop waits out, so the wait is reported once and not at every look.
+    private string? waitingOutHolder;
+
+    // Set only while RunAsync runs. With KeepGate it holds the gate between cycles.
+    private bool endless;
+    private WriteGateLease? keptGate;
+    // With KeepGate: whether this loop said that another process holds the gate, so it says so once per wait.
+    private bool saidGateIsHeld;
+    private DateTimeOffset nextCleanup = DateTimeOffset.MinValue;
+
+    // The reads of sources with ReadBetweenCycles. Null when no source has the option, or IngestDegree is 1.
+    private readonly SnapshotReadsBetweenCycles? reads;
+    // Whether a cycle ran to its end since the start, or since the loop began again. Until then every read is part
+    // of a cycle, so the first publish is complete.
+    private bool firstCycleRan;
 
     private SnapshotStore? store;
     private SnapshotReplicator? pump;
@@ -266,9 +321,27 @@ public sealed class SnapshotAgentLoop : IDisposable
         options.RunLog?.Validate();
         ValidateScopedPublishes(options);
 
+        if (options.KeepGate && options.WriteGate?.TakeOverAfter is null)
+            throw new InvalidOperationException(
+                "KeepGate needs a WriteGate with TakeOverAfter. A process that ends inside a cycle leaves the marker active, " +
+                "and without TakeOverAfter Hawta would then stand still until a person resets the gate.");
+        if (options.CleanupCadence <= TimeSpan.Zero || options.CleanupMinimumAge < TimeSpan.Zero
+            || options.ReadTimeLimit <= TimeSpan.Zero || options.ReadStopWait < TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(options),
+                "CleanupCadence and ReadTimeLimit must be positive, and CleanupMinimumAge cannot be negative.");
+
+        var readers = options.Registry.Sources.Where(source => source is { Enabled: true, ReadBetweenCycles: true }).ToList();
+        if (readers.Count > 0 && options.WriteGate is not null && !options.KeepGate)
+            throw new InvalidOperationException(
+                $"Source(s) {string.Join(", ", readers.Select(source => $"'{source.Key}'"))} read between cycles, which needs " +
+                "KeepGate when the loop has a write gate. Otherwise another process could work while a read goes on, and the " +
+                "read could then merge older rows over that process's newer ones.");
+
         this.options = options;
         this.cosmosClient = cosmosClient;
         bootId = SnapshotRunLog.NewBootId(bootStartedAt);
+        if (readers.Count > 0 && options.IngestDegree > 1)
+            reads = new SnapshotReadsBetweenCycles(options);
 
         if (!options.DryRun
             && cosmosClient is null
@@ -304,11 +377,12 @@ public sealed class SnapshotAgentLoop : IDisposable
 
     /// <summary>
     /// This process lifetime's id. It is the run log's file name, so a host that prints it in its
-    /// startup line lets an operator match the log stream to the files.
+    /// startup line lets an operator match the log stream to the files. It changes when the loop begins
+    /// again with a new write database, because another process worked in between; an event names the new one.
     /// </summary>
     public string BootId => bootId;
 
-    /// <summary>When this loop was constructed, by the system clock. Run-log rows older than this belong to an earlier boot.</summary>
+    /// <summary>When this boot id began, by the system clock: at construction, or when the loop began again. Run-log rows older than this belong to an earlier boot.</summary>
     public DateTime BootStartedAt => bootStartedAt;
 
     /// <summary>Runs cycles until cancelled. Contains its own failures: a crashed cycle is an event + backoff, not a dead agent.</summary>
@@ -328,30 +402,51 @@ public sealed class SnapshotAgentLoop : IDisposable
 
     private int serviceableCycles;
 
+    /// <summary>How many passes of <see cref="RunAsync"/> have ended. For tests, which move a clock between passes.</summary>
+    internal int PassesEnded => Volatile.Read(ref passesEnded);
+
+    private int passesEnded;
+
     public async Task RunAsync(CancellationToken cancellationToken)
     {
-        while (!cancellationToken.IsCancellationRequested)
+        endless = true;
+        try
         {
-            SnapshotAgentCycle cycle;
-            try
+            while (!cancellationToken.IsCancellationRequested)
             {
-                cycle = await RunCycleAsync(cancellationToken);
-                if (cycle.GateAcquired)
-                    Interlocked.Increment(ref serviceableCycles);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (Exception exception)
-            {
-                Emit(SnapshotAgentEventLevel.Error, "Cycle failed at store level; backing off.", exception: exception);
-                if (!await WaitAsync(options.GateRetryWait, cancellationToken)) break;
-                continue;
-            }
+                var wait = options.GateRetryWait;
+                var wakeForTheGateAndTheReads = true;
+                try
+                {
+                    await LetGoOfALostGateAsync();
+                    LookAfterTheReads();
+                    var cycle = await RunDueWorkAsync(cancellationToken);
+                    if (cycle.GateAcquired)
+                    {
+                        Interlocked.Increment(ref serviceableCycles);
+                        wait = ComputeWait();
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception exception)
+                {
+                    Emit(SnapshotAgentEventLevel.Error, "Cycle failed at store level; backing off.", exception: exception);
+                    wakeForTheGateAndTheReads = false;
+                }
 
-            var wait = cycle.GateAcquired ? ComputeWait() : options.GateRetryWait;
-            if (!await WaitAsync(wait, cancellationToken)) break;
+                Interlocked.Increment(ref passesEnded);
+                if (!await WaitAsync(wait, wakeForTheGateAndTheReads, cancellationToken)) break;
+            }
+        }
+        finally
+        {
+            // The gate first: a read writes nothing, so another process must not wait for the reads.
+            await HandTheGateBackAsync();
+            await StopTheReadsAsync();
+            endless = false;
         }
 
         // The final flush, once the loop has stopped and before the host disposes it. No gate is
@@ -367,16 +462,222 @@ public sealed class SnapshotAgentLoop : IDisposable
     /// </summary>
     public async Task<SnapshotAgentCycle> RunCycleAsync(CancellationToken cancellationToken)
     {
-        var now = options.TimeProvider.GetUtcNow();
-        var due = options.Registry.Sources
-            .Where(s => s.Enabled && NextDueFor(s.Key) <= now)
-            .ToList();
-        var publishDue = nextPublish <= now;
-
-        if (due.Count == 0 && !publishDue)
+        var work = WhatIsDue();
+        if (work.IsEmpty)
             return SnapshotAgentCycle.Idle;
 
-        return await RunAsync(due, publishDue, cancellationToken);
+        return await RunAsync(work, forced: false, cancellationToken);
+    }
+
+    /// <summary>
+    /// The cycle of one pass of <see cref="RunAsync"/>. With <see cref="SnapshotAgentOptions.KeepGate"/> a loop that does
+    /// not hold its gate runs a cycle also when nothing is due: only a cycle takes the gate, and the reads between cycles
+    /// start only under it.
+    /// </summary>
+    private async Task<SnapshotAgentCycle> RunDueWorkAsync(CancellationToken cancellationToken)
+    {
+        var work = WhatIsDue();
+        if (work.IsEmpty && !(KeepsGate && keptGate is null))
+        {
+            // A marker that could not be written clean after the last cycle is written again now, before the loop waits.
+            if (keptGate is { MarkerIsClean: false } gate)
+                await EndTheCycleAsync(gate);
+            return SnapshotAgentCycle.Idle;
+        }
+
+        return await RunAsync(work, forced: false, cancellationToken);
+    }
+
+    /// <summary>What a cycle has to do: sources to merge, a publish, and with <see cref="SnapshotAgentOptions.KeepGate"/> a cleanup.</summary>
+    private sealed record Work(IReadOnlyList<SnapshotSource> Sources, bool Publish, bool Cleanup)
+    {
+        public bool IsEmpty => Sources.Count == 0 && !Publish && !Cleanup;
+    }
+
+    /// <summary>
+    /// The due work. A source that reads between cycles is due when a result of its read can be merged; its read
+    /// itself starts outside, in <see cref="StartDueReads"/>.
+    /// </summary>
+    private Work WhatIsDue()
+    {
+        var now = options.TimeProvider.GetUtcNow();
+        var readsGoOn = ReadsGoOn;
+        return new Work(
+            [.. options.Registry.Sources.Where(source => source.Enabled && (readsGoOn && source.ReadBetweenCycles
+                ? reads!.HasEnded(source)
+                : NextDueFor(source.Key) <= now))],
+            nextPublish <= now,
+            KeepsGate && nextCleanup <= now);
+    }
+
+    /// <summary>Whether this loop keeps the gate between cycles now: only in <see cref="RunAsync"/>.</summary>
+    private bool KeepsGate => endless && options.KeepGate;
+
+    /// <summary>Whether the reads of sources with <see cref="SnapshotSource.ReadBetweenCycles"/> go on between cycles now.</summary>
+    private bool ReadsGoOn => endless && reads is not null && firstCycleRan;
+
+    /// <summary>
+    /// After the lease was lost: throws the reads away, because another process may work now, and gives the lease
+    /// object up. The next cycle asks for the gate again.
+    /// </summary>
+    private async Task LetGoOfALostGateAsync()
+    {
+        if (keptGate is not { LostToken.IsCancellationRequested: true } gate)
+            return;
+
+        keptGate = null;
+        var thrownAway = reads?.GiveUpAll(SnapshotFetchOutcome.ThrownAway) ?? [];
+        RecordGivenUp(thrownAway);
+        try
+        {
+            await gate.DisposeAsync();
+        }
+        catch
+        {
+            // The lease is gone already. The marker stays as it was: clean between cycles, active inside one.
+        }
+
+        Emit(SnapshotAgentEventLevel.Warning,
+            $"The write gate was lost: its lease could not be renewed. {thrownAway.Count} read(s) between cycles are thrown " +
+            "away. This process asks for the gate again, and begins again from the published set if another process " +
+            "worked in between.");
+    }
+
+    /// <summary>At the stop: the marker is written clean, if a cycle left it otherwise, and the lease is released.</summary>
+    private async Task HandTheGateBackAsync()
+    {
+        if (keptGate is not { } gate)
+            return;
+
+        keptGate = null;
+        try
+        {
+            await gate.DisposeAsync();
+        }
+        catch (Exception exception)
+        {
+            Emit(SnapshotAgentEventLevel.Warning,
+                "The write gate could not be handed back at the stop. The next process takes it over after its wait.",
+                exception: exception);
+        }
+    }
+
+    /// <summary>At the stop, after the gate: cancels the reads between cycles, and waits a little for them.</summary>
+    private async Task StopTheReadsAsync()
+    {
+        if (reads is null)
+            return;
+
+        RecordGivenUp(reads.GiveUpAll(SnapshotFetchOutcome.Cancelled));
+        await reads.WaitForTheThreadsAsync(options.ReadStopWait);
+    }
+
+    /// <summary>
+    /// Before each pass: frees the places of cancelled reads that ended, cancels the reads that took too long (the
+    /// next cycle records them as failed), names the cancelled ones that do not end, and starts the due reads.
+    /// </summary>
+    private void LookAfterTheReads()
+    {
+        if (reads is null)
+            return;
+
+        reads.Sweep();
+        reads.CancelTheOverdue();
+        foreach (var source in reads.StillRunningAfterCancel(TimeSpan.FromMinutes(5)))
+        {
+            Emit(SnapshotAgentEventLevel.Warning,
+                "This read was cancelled more than 5 minutes ago and has not ended. It keeps its place in the limits until " +
+                $"it ends{(source.ConcurrencyGroup is null ? "" : $": one of the {options.IngestMaxPerConcurrencyGroup} of group {source.ConcurrencyGroup}")}.",
+                source.Key);
+        }
+
+        StartDueReads();
+    }
+
+    /// <summary>
+    /// Starts the due reads between cycles that have a place, the one that has been due for the longest time first.
+    /// Only while this process holds the gate: a read that started under another holder could merge older rows.
+    /// </summary>
+    private void StartDueReads()
+    {
+        if (!ReadsGoOn || (options.WriteGate is not null && keptGate is not { LostToken.IsCancellationRequested: false }))
+            return;
+
+        var now = options.TimeProvider.GetUtcNow();
+        reads!.Start(options.Registry.Sources
+            .Where(source => source is { Enabled: true, ReadBetweenCycles: true } && NextDueFor(source.Key) <= now)
+            .OrderBy(source => NextDueFor(source.Key)));
+    }
+
+    /// <summary>Records reads that were given up in <c>meta.FetchRuns</c>. Their sources stay due.</summary>
+    private void RecordGivenUp(IReadOnlyList<(SnapshotSource Source, SnapshotFetched Fetched)> givenUp)
+    {
+        if (store is null)
+            return;
+
+        foreach (var (source, fetched) in givenUp)
+            SnapshotIngestDispatcher.RecordFetch(store, source, fetched, runId: null);
+    }
+
+    /// <summary>
+    /// Writes the marker clean after a cycle and keeps the lease. A failed write is tried once more at once: a process
+    /// that ends while the marker still says active leaves a silent end, and the next process waits to take over. After a
+    /// second failure the loop tries again at its next pass, at most <see cref="SnapshotAgentOptions.MaxIdleWait"/> later.
+    /// </summary>
+    private async Task EndTheCycleAsync(WriteGateLease gate)
+    {
+        var failure = await gate.EndWorkAsync();
+        if (failure is not null && !gate.LostToken.IsCancellationRequested)
+            failure = await gate.EndWorkAsync();
+
+        if (failure is not null && !gate.LostToken.IsCancellationRequested)
+        {
+            Emit(SnapshotAgentEventLevel.Warning,
+                "The write gate's marker could not be written clean after the cycle, also not at a second try. " +
+                "The loop tries again at its next pass.",
+                exception: failure);
+        }
+    }
+
+    /// <summary>
+    /// The cleanup of the main published set that a separate job did before <see cref="SnapshotAgentOptions.KeepGate"/>:
+    /// manifests beyond <see cref="SnapshotAgentOptions.KeepPublishes"/>, and files that no manifest names, once they are
+    /// older than <see cref="SnapshotAgentOptions.CleanupMinimumAge"/>. Under the gate, which it asks before each delete.
+    /// A failure is a warning; the next time is set before the attempt.
+    /// </summary>
+    private void CleanUp(Action? ownershipGuard)
+    {
+        nextCleanup = options.TimeProvider.GetUtcNow() + options.CleanupCadence;
+        var publishStore = options.PublishStore ?? new LocalPublishStore(options.PublishDirectory);
+        try
+        {
+            var result = SnapshotRetention.Sweep(new SnapshotRetentionOptions
+            {
+                PublishDirectory = options.PublishDirectory,
+                Store = publishStore,
+                SnapshotName = options.SnapshotName,
+                KeepPublishes = options.KeepPublishes,
+                MinimumAge = options.CleanupMinimumAge,
+                TimeProvider = options.TimeProvider,
+                Delete = path =>
+                {
+                    ownershipGuard?.Invoke();
+                    return publishStore.Delete(path);
+                },
+            });
+
+            if (result.ManifestsDeleted + result.ParquetFilesDeleted > 0)
+            {
+                Emit(SnapshotAgentEventLevel.Info,
+                    $"Cleanup: deleted {result.ManifestsDeleted} manifest(s) and {result.ParquetFilesDeleted} parquet file(s).");
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException and not ReplicationOwnershipLostException)
+        {
+            Emit(SnapshotAgentEventLevel.Warning,
+                $"Cleanup of the published set failed; it is tried again in {options.CleanupCadence.TotalMinutes:0.##} minutes.",
+                exception: exception);
+        }
     }
 
     /// <summary>Admin force-run: one source now, cadence ignored, then pump + publish.</summary>
@@ -388,26 +689,66 @@ public sealed class SnapshotAgentLoop : IDisposable
                 $"Source '{key}' is disabled (not onboarded / excluded by the host's allowlist) — a force-run " +
                 "would bypass exactly the guard that keeps it dark.");
 
-        return await RunAsync([source], publishDue: true, cancellationToken);
+        return await RunAsync(new Work([source], Publish: true, Cleanup: false), forced: true, cancellationToken);
     }
 
-    private async Task<SnapshotAgentCycle> RunAsync(
-        IReadOnlyList<SnapshotSource> due, bool publishDue, CancellationToken cancellationToken)
+    /// <param name="forced">True when a caller chose <paramref name="work"/>, so nothing is added to it.</param>
+    private async Task<SnapshotAgentCycle> RunAsync(Work work, bool forced, CancellationToken cancellationToken)
     {
         // The cycle's row in meta.CycleRuns starts here, before the gate, so a cycle that could not
         // take the gate is recorded too (when a store is already open to record it in).
         var cycleStartedAt = DateTime.UtcNow;
-        var cycleId = $"{bootId}-{Interlocked.Increment(ref cycleSequence):D6}";
+        var cycleId = NextCycleId();
 
         var gcPauseAtStart = GC.GetTotalPauseDuration();
         var gen2AtStart = GC.CollectionCount(2);
 
         WriteGateLease? gate = null;
-        if (options.WriteGate is not null)
+        var tookTheGate = false;
+        if (keptGate is not null)
         {
             try
             {
-                gate = await SnapshotWriteGate.TryAcquireAsync(options.WriteGate, cancellationToken);
+                await keptGate.BeginWorkAsync(cancellationToken);
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                // The marker could not be written active, so no work may begin. The lease stays, unless it was lost.
+                RecordCycle(cycleId, cycleStartedAt, "GateError", coldStart: false, work.Sources.Count,
+                    [], 0, 0, [], publish: null,
+                    error: keptGate.LostToken.IsCancellationRequested
+                        ? "The write gate was lost before the cycle began."
+                        : $"The marker could not be written active: {exception.Message}");
+                FlushRunLogIfDueOutsideTheGate(cancellationToken);
+                throw;
+            }
+
+            gate = keptGate;
+        }
+        else if (options.WriteGate is not null)
+        {
+            try
+            {
+                gate = await SnapshotWriteGate.TryAcquireAsync(options.WriteGate, KeepsGate, cancellationToken);
+            }
+            catch (SnapshotWriteGateRecoveryRequiredException exception)
+                when (exception.Kind == SnapshotWriteGateFailureKind.WaitingToTakeOver)
+            {
+                // Not a fault: this process goes on by itself soon.
+                if (waitingOutHolder != exception.RecordedHolderId)
+                {
+                    waitingOutHolder = exception.RecordedHolderId;
+                    Emit(SnapshotAgentEventLevel.Warning, exception.Message);
+                }
+
+                // Decided here already, not only at the take-over: an unconfirmed take-over that landed can be
+                // accepted by another user of the gate in this process, which then hands it back clean.
+                startOver |= exception.RecordedHolderId != lastHolderId;
+                RecordCycle(cycleId, cycleStartedAt, "WaitingToTakeOver", coldStart: false, work.Sources.Count,
+                    [], 0, 0, [], publish: null,
+                    error: $"Marker holder {exception.RecordedHolderId}, written {exception.RecordedAtUtc:O}.");
+                FlushRunLogIfDueOutsideTheGate(cancellationToken);
+                return SnapshotAgentCycle.GateUnavailable;
             }
             catch (SnapshotWriteGateRecoveryRequiredException exception)
             {
@@ -421,7 +762,7 @@ public sealed class SnapshotAgentLoop : IDisposable
                 var recorded = exception.RecordedHolderId is null
                     ? ""
                     : $"Marker holder {exception.RecordedHolderId}, written {exception.RecordedAtUtc:O}. ";
-                RecordCycle(cycleId, cycleStartedAt, outcome, coldStart: false, due.Count,
+                RecordCycle(cycleId, cycleStartedAt, outcome, coldStart: false, work.Sources.Count,
                     [], 0, 0, [], publish: null, error: recorded + exception.Message);
                 FlushRunLogIfDueOutsideTheGate(cancellationToken);
                 throw;
@@ -429,19 +770,53 @@ public sealed class SnapshotAgentLoop : IDisposable
 
             if (gate is null)
             {
-                Emit(SnapshotAgentEventLevel.Warning,
-                    "Write gate held elsewhere — skipping this cycle (normal during deploy overlap).");
-                RecordCycle(cycleId, cycleStartedAt, "GateUnavailable", coldStart: false, due.Count,
+                if (!KeepsGate)
+                {
+                    Emit(SnapshotAgentEventLevel.Warning,
+                        "Write gate held elsewhere — skipping this cycle (normal during deploy overlap).");
+                }
+                else if (!saidGateIsHeld)
+                {
+                    // With KeepGate the other process keeps it until it ends, so this is said once per wait.
+                    saidGateIsHeld = true;
+                    Emit(SnapshotAgentEventLevel.Warning,
+                        "Write gate held by another process, which keeps it until it ends. This process asks again every " +
+                        $"{options.GateRetryWait.TotalSeconds:0.##} s.");
+                }
+
+                RecordCycle(cycleId, cycleStartedAt, "GateUnavailable", coldStart: false, work.Sources.Count,
                     [], 0, 0, [], publish: null, error: null);
                 FlushRunLogIfDueOutsideTheGate(cancellationToken);
                 return SnapshotAgentCycle.GateUnavailable;
             }
+
+            tookTheGate = true;
+            saidGateIsHeld = false;
 
             if (gate.Recovered)
             {
                 Emit(SnapshotAgentEventLevel.Warning,
                     "Write gate taken back: this process's previous holder finished its work, but its hand-off " +
                     "did not confirm the clean marker (most likely a pause of the whole process).");
+            }
+
+            startOver |= gate.TookOver && gate.PreviousHolderId != lastHolderId;
+            if (KeepsGate)
+            {
+                // Another holder worked since this loop held the gate, so its rows are newer than this database's.
+                startOver |= lastHolderId is not null && gate.PreviousHolderId != lastHolderId;
+                keptGate = gate;
+            }
+
+            lastHolderId = gate.HolderId;
+            waitingOutHolder = null;
+
+            if (gate.TookOver)
+            {
+                Emit(SnapshotAgentEventLevel.Warning,
+                    $"Write gate taken over: holder {gate.PreviousHolderId} ended without handing it back. This is silent " +
+                    $"end number {gate.SilentEndsIn24Hours} within 24 hours; at number " +
+                    $"{options.WriteGate.MaxSilentEndsIn24Hours} nobody takes over any more.");
             }
         }
 
@@ -464,6 +839,18 @@ public sealed class SnapshotAgentLoop : IDisposable
             var token = linkedCts.Token;
             Action? ownershipGuard = gate is null ? null : new Action(gate.EnsureOwnership);
 
+            if (startOver)
+            {
+                StartOver();
+                // This cycle belongs to the new boot id from here on.
+                cycleStartedAt = DateTime.UtcNow;
+                cycleId = NextCycleId();
+                if (!forced)
+                    work = WhatIsDue();
+            }
+
+            var due = work.Sources;
+
             coldStart = EnsureStore();
 
             // One probe per cycle, always — it is lazy, so a registry with no gated source never
@@ -473,69 +860,98 @@ public sealed class SnapshotAgentLoop : IDisposable
 
             var pumpTables = new Dictionary<string, ReplicationTable>(StringComparer.OrdinalIgnoreCase);
 
+            // The reads between cycles that ended: their rows are merged in their sources' places. One that is not
+            // merged because the cycle ends early is thrown away, and its source is due again at once.
+            var brought = ReadsGoOn ? reads!.Take(due) : null;
+            var merged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
             // The fan-out. Sources that declare Fetch have their external half dispatched ahead,
             // bounded by degree AND by rows in flight; everything else runs inline exactly as it
             // always has. EVERY callback below lands on the drain's single thread, in registry
             // order, which is what keeps nextDue, sourceRuns and pumpTables plain unsynchronised
             // state — nextDue in particular is a loop FIELD whose corruption would be permanent
             // for the process, not for the cycle.
-            var ingest = await SnapshotIngestDispatcher.RunAsync(
-                new SnapshotIngestDispatcherOptions
+            SnapshotIngestReport ingest;
+            try
+            {
+                ingest = await SnapshotIngestDispatcher.RunAsync(
+                    new SnapshotIngestDispatcherOptions
+                    {
+                        Store = store!,
+                        Sources = due,
+                        FileMetadata = fileMetadata,
+                        // What the reads between cycles leave, and at least one.
+                        Degree = Math.Max(1, options.IngestDegree - (reads?.Running ?? 0)),
+                        MaxBufferedRows = (int)Math.Max(1, options.IngestMaxBufferedRows - (reads?.BufferedRows ?? 0)),
+                        MaxPerConcurrencyGroup = options.IngestMaxPerConcurrencyGroup,
+                        TimeProvider = options.TimeProvider,
+                        Prefetched = brought,
+                        GroupPlacesTaken = reads?.GroupPlaces(),
+                    },
+                    outcome =>
+                    {
+                        var source = outcome.Source;
+                        merged.Add(source.Key);
+                        ScheduleNext(source, outcome.StartedAt, good: outcome.Failure is null
+                            && outcome.Merge!.Status is SnapshotMergeStatus.Succeeded
+                                or SnapshotMergeStatus.SkippedSourceUnchanged
+                                or SnapshotMergeStatus.SkippedContentUnchanged);
+
+                        if (outcome.Failure is { } exception)
+                        {
+                            // The merge already wrote its Failed:Exception run record; the loop's job
+                            // is to contain the failure so the other sources still run. A fetch that
+                            // threw has a Failed:Fetch run record, and a drain that threw before its
+                            // merge a Failed:Exception one, both written by the dispatcher's drain. A
+                            // one-phase source that threw before reaching a merge wrote nothing, as
+                            // it always has.
+                            sourceRuns.Add(new SnapshotAgentSourceRun(source.Key, null, exception));
+                            Emit(SnapshotAgentEventLevel.Error, "Ingest crashed.", source.Key, exception);
+                            return;
+                        }
+
+                        var merge = outcome.Merge!;
+                        sourceRuns.Add(new SnapshotAgentSourceRun(source.Key, merge, null));
+
+                        // The gate and guard skips are the system working, not a problem — warning
+                        // on them would make the healthy steady state the noisiest thing in the log.
+                        if (!merge.Succeeded
+                            && merge.Status is not (SnapshotMergeStatus.SkippedSourceAbsent
+                                or SnapshotMergeStatus.SkippedSourceEmpty
+                                or SnapshotMergeStatus.SkippedSourceUnchanged
+                                or SnapshotMergeStatus.SkippedContentUnchanged))
+                        {
+                            Emit(SnapshotAgentEventLevel.Warning,
+                                $"Ingest finished {merge.Status} (run {merge.RunId}).", source.Key);
+                        }
+
+                        if (merge.RowsRescoped > 0)
+                        {
+                            Emit(SnapshotAgentEventLevel.Warning,
+                                $"{merge.RowsRescoped} row(s) adopted from another _SourceScope — fine once " +
+                                "(scope migration), a config error if it repeats (two sources claiming the same keys).",
+                                source.Key);
+                        }
+
+                        // Pumped when the table has a destination and any of its sources (any scope)
+                        // has replication on. Sources that agree make this exactly "this source is on".
+                        if (options.Registry.ReplicationFor(source.Table.Name) is { Enabled: true } replication)
+                            pumpTables.TryAdd(source.Table.Name, replication);
+                    },
+                    token);
+            }
+            finally
+            {
+                if (brought is not null)
                 {
-                    Store = store!,
-                    Sources = due,
-                    FileMetadata = fileMetadata,
-                    Degree = options.IngestDegree,
-                    MaxBufferedRows = options.IngestMaxBufferedRows,
-                    MaxPerConcurrencyGroup = options.IngestMaxPerConcurrencyGroup,
-                },
-                outcome =>
-                {
-                    var source = outcome.Source;
-                    nextDue[source.Key] = options.TimeProvider.GetUtcNow() + source.Cadence;
+                    RecordGivenUp([.. brought.Where(entry => !merged.Contains(entry.Key)).Select(entry =>
+                        (options.Registry[entry.Key], entry.Value with { Outcome = SnapshotFetchOutcome.ThrownAway }))]);
+                }
+            }
 
-                    if (outcome.Failure is { } exception)
-                    {
-                        // The merge already wrote its Failed:Exception run record; the loop's job
-                        // is to contain the failure so the other sources still run. A fetch that
-                        // threw has a Failed:Fetch run record, and a drain that threw before its
-                        // merge a Failed:Exception one, both written by the dispatcher's drain. A
-                        // one-phase source that threw before reaching a merge wrote nothing, as
-                        // it always has.
-                        sourceRuns.Add(new SnapshotAgentSourceRun(source.Key, null, exception));
-                        Emit(SnapshotAgentEventLevel.Error, "Ingest crashed.", source.Key, exception);
-                        return;
-                    }
-
-                    var merge = outcome.Merge!;
-                    sourceRuns.Add(new SnapshotAgentSourceRun(source.Key, merge, null));
-
-                    // The gate and guard skips are the system working, not a problem — warning
-                    // on them would make the healthy steady state the noisiest thing in the log.
-                    if (!merge.Succeeded
-                        && merge.Status is not (SnapshotMergeStatus.SkippedSourceAbsent
-                            or SnapshotMergeStatus.SkippedSourceEmpty
-                            or SnapshotMergeStatus.SkippedSourceUnchanged
-                            or SnapshotMergeStatus.SkippedContentUnchanged))
-                    {
-                        Emit(SnapshotAgentEventLevel.Warning,
-                            $"Ingest finished {merge.Status} (run {merge.RunId}).", source.Key);
-                    }
-
-                    if (merge.RowsRescoped > 0)
-                    {
-                        Emit(SnapshotAgentEventLevel.Warning,
-                            $"{merge.RowsRescoped} row(s) adopted from another _SourceScope — fine once " +
-                            "(scope migration), a config error if it repeats (two sources claiming the same keys).",
-                            source.Key);
-                    }
-
-                    // Pumped when the table has a destination and any of its sources (any scope)
-                    // has replication on. Sources that agree make this exactly "this source is on".
-                    if (options.Registry.ReplicationFor(source.Table.Name) is { Enabled: true } replication)
-                        pumpTables.TryAdd(source.Table.Name, replication);
-                },
-                token);
+            // The places that these merges freed are used at once, while the cycle sends and publishes.
+            if (!token.IsCancellationRequested)
+                StartDueReads();
 
             ingestFetchedAhead = ingest.SourcesFetched;
             ingestPeakWidth = ingest.MaxObservedFetchesInFlight;
@@ -606,6 +1022,7 @@ public sealed class SnapshotAgentLoop : IDisposable
                 }
             }
 
+            var publishDue = work.Publish;
             if (publishDue && !token.IsCancellationRequested)
             {
                 // The gate is what makes publishing to the shared location safe — if the lease
@@ -620,8 +1037,10 @@ public sealed class SnapshotAgentLoop : IDisposable
                     Sources = options.Registry.Sources,
                     SortColumns = options.SortColumns,
                     KeepPublishes = options.KeepPublishes,
+                    OwnershipGuard = ownershipGuard,
                 });
                 nextPublish = options.TimeProvider.GetUtcNow() + options.PublishCadence;
+                WarnAboutThePointer("The main published set", publish);
 
                 if (publish.Status == SnapshotPublishStatus.Published)
                     Emit(SnapshotAgentEventLevel.Info,
@@ -644,10 +1063,15 @@ public sealed class SnapshotAgentLoop : IDisposable
                 Emit(SnapshotAgentEventLevel.Warning, "Skipped publish — gate lost or cancellation requested mid-cycle.");
             }
 
+            if (work.Cleanup && !token.IsCancellationRequested)
+                CleanUp(ownershipGuard);
+
             // This cycle's facts, written before the run log flushes so the flush can carry them.
             RecordCycle(cycleId, cycleStartedAt, "Ran", coldStart, due.Count, sourceRuns,
                 ingestFetchedAhead, ingestPeakWidth, pumpRuns, publish, error: null);
             ran = true;
+            if (!token.IsCancellationRequested)
+                firstCycleRan = true;
 
             // The run log, on its own clock and on this thread. It reads the run tables this cycle
             // just wrote, which is why it lives here and nowhere else: the store is single-connection
@@ -666,7 +1090,7 @@ public sealed class SnapshotAgentLoop : IDisposable
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // A shutdown mid-cycle is not a failure, and the row says so.
-            RecordCycle(cycleId, cycleStartedAt, "Cancelled", coldStart, due.Count, sourceRuns,
+            RecordCycle(cycleId, cycleStartedAt, "Cancelled", coldStart, work.Sources.Count, sourceRuns,
                 ingestFetchedAhead, ingestPeakWidth, pumpRuns, publish, error: null);
             throw;
         }
@@ -675,7 +1099,7 @@ public sealed class SnapshotAgentLoop : IDisposable
             var error = exception is OperationCanceledException && gate?.LostToken.IsCancellationRequested == true
                 ? "The write gate was lost mid-cycle."
                 : exception.Message;
-            RecordCycle(cycleId, cycleStartedAt, "Failed", coldStart, due.Count, sourceRuns,
+            RecordCycle(cycleId, cycleStartedAt, "Failed", coldStart, work.Sources.Count, sourceRuns,
                 ingestFetchedAhead, ingestPeakWidth, pumpRuns, publish, error);
             throw;
         }
@@ -689,23 +1113,29 @@ public sealed class SnapshotAgentLoop : IDisposable
                     // it is still on its way. The gate itself refuses this when the lease was lost.
                     if (ran)
                         gate.ConfirmWorkStopped();
-                    await gate.DisposeAsync();
+                    if (gate == keptGate)
+                        await EndTheCycleAsync(gate);
+                    else
+                        await gate.DisposeAsync();
                 }
             }
             finally
             {
-                RecordCycleEnd(cycleId, gate, gcPauseAtStart, gen2AtStart);
+                RecordCycleEnd(cycleId, gate, tookTheGate, gcPauseAtStart, gen2AtStart);
             }
         }
     }
 
+    private string NextCycleId() => $"{bootId}-{Interlocked.Increment(ref cycleSequence):D6}";
+
     /// <summary>
     /// Adds to the cycle's row what is only known after the gate's hand-off: whether the gate was
-    /// taken back, how the hand-off ended and how long it took, and how much the process paused for
+    /// taken back or taken over, how the hand-off ended and how long it took, and how much the process paused for
     /// garbage collection during the cycle. A long hand-off that follows a long pause points at the
     /// process, not at storage. Contained, like <see cref="RecordCycle"/>.
     /// </summary>
-    private void RecordCycleEnd(string cycleId, WriteGateLease? gate, TimeSpan gcPauseAtStart, int gen2AtStart)
+    private void RecordCycleEnd(
+        string cycleId, WriteGateLease? gate, bool tookTheGate, TimeSpan gcPauseAtStart, int gen2AtStart)
     {
         if (store is null)
             return;
@@ -715,11 +1145,13 @@ public sealed class SnapshotAgentLoop : IDisposable
             store.Execute(
                 """
                 UPDATE meta.CycleRuns
-                SET "GateRecovered" = ?, "HandoffMs" = ?, "HandoffOutcome" = ?, "GcPauseMs" = ?,
+                SET "GateRecovered" = ?, "GateTookOver" = ?, "HandoffMs" = ?, "HandoffOutcome" = ?, "GcPauseMs" = ?,
                     "Gen2Collections" = ?, "ManagedHeapMb" = ?, "WorkingSetMb" = ?
                 WHERE "CycleId" = ?
                 """,
-                gate?.Recovered,
+                // A kept gate was taken back or over only in the cycle that took it.
+                gate is null ? null : tookTheGate && gate.Recovered,
+                gate is null ? null : tookTheGate && gate.TookOver,
                 gate?.Handoff?.Duration.TotalMilliseconds,
                 gate?.Handoff?.Outcome.ToString(),
                 (GC.GetTotalPauseDuration() - gcPauseAtStart).TotalMilliseconds,
@@ -1059,6 +1491,39 @@ public sealed class SnapshotAgentLoop : IDisposable
         if (File.Exists(options.WriteDatabasePath)) File.Delete(options.WriteDatabasePath);
     }
 
+    /// <summary>
+    /// Another process worked last, so the rows in this write database are older than what that process sent and
+    /// published. Deletes the database and forgets the schedule, so the cycle goes on as after a start: it
+    /// loads the published set and reads every source.
+    ///
+    /// <para>The run log goes on under a new boot id. Its file is always written again from the whole database, so
+    /// under the old id the next flush would replace the old rows.</para>
+    /// </summary>
+    private void StartOver()
+    {
+        if (store is not null)
+        {
+            FlushRunLog("before beginning again");
+            bootStartedAt = DateTime.UtcNow;
+            bootId = SnapshotRunLog.NewBootId(bootStartedAt);
+            nextRunLogFlush = DateTimeOffset.MinValue;
+            runLogFlushedThrough = null;
+            runLogPrunedOn = null;
+            Emit(SnapshotAgentEventLevel.Warning,
+                "Another process worked since this one held the write gate: deleting the write database and " +
+                $"beginning again from the published set, with boot id {bootId}.");
+        }
+
+        // Reads between cycles are thrown away when the gate is lost, so normally none is left here.
+        RecordGivenUp(reads?.GiveUpAll(SnapshotFetchOutcome.ThrownAway) ?? []);
+        DeleteWriteDatabase();
+        nextDue.Clear();
+        nextPublish = DateTimeOffset.MinValue;
+        scopedPublishesCurrent.Clear();
+        firstCycleRan = false;
+        startOver = false;
+    }
+
     /// <summary>Flushes the run log when its cadence has elapsed. Null when it is off or not due.</summary>
     private SnapshotRunLogFlushResult? FlushRunLogIfDue()
     {
@@ -1231,20 +1696,62 @@ public sealed class SnapshotAgentLoop : IDisposable
 
     private DateTimeOffset NextDueFor(string key) => nextDue.GetValueOrDefault(key, DateTimeOffset.MinValue);
 
+    private void ScheduleNext(SnapshotSource source, DateTimeOffset readStartedAt, bool good)
+    {
+        var now = options.TimeProvider.GetUtcNow();
+        nextDue[source.Key] = source.QuietHours?.NextDue(source.Cadence, readStartedAt, good, now) ?? now + source.Cadence;
+    }
+
     private TimeSpan ComputeWait()
     {
         var now = options.TimeProvider.GetUtcNow();
-        var next = nextPublish;
+        var next = KeepsGate && nextCleanup < nextPublish ? nextCleanup : nextPublish;
+        var readsGoOn = ReadsGoOn;
         foreach (var source in options.Registry.Sources)
         {
             if (!source.Enabled) continue;
             var dueAt = NextDueFor(source.Key);
+
+            // A read between cycles that runs, or is due and waits for a place, wakes the loop when a read ends.
+            if (readsGoOn && source.ReadBetweenCycles && (reads!.Holds(source) || dueAt <= now)) continue;
             if (dueAt < next) next = dueAt;
         }
 
         var wait = next - now;
         if (wait < TimeSpan.Zero) wait = TimeSpan.Zero;
         return wait > options.MaxIdleWait ? options.MaxIdleWait : wait;
+    }
+
+    /// <summary>
+    /// The wait between two passes of <see cref="RunAsync"/>. It also ends when a read between cycles ends and when the
+    /// kept gate is lost, unless <paramref name="wakeEarly"/> is false: after a failed cycle the loop waits the full time.
+    /// </summary>
+    private async Task<bool> WaitAsync(TimeSpan wait, bool wakeEarly, CancellationToken cancellationToken)
+    {
+        if (!wakeEarly || (reads is null && keptGate is null))
+            return await WaitAsync(wait, cancellationToken);
+
+        using var woken = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken, keptGate?.LostToken ?? CancellationToken.None);
+        try
+        {
+            if (wait > TimeSpan.Zero)
+            {
+                var delay = Task.Delay(wait, options.TimeProvider, woken.Token);
+                await (reads?.AnyEnds() is { } readEnded ? Task.WhenAny(delay, readEnded) : delay);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopped, or the gate was lost: the next pass deals with it.
+        }
+        finally
+        {
+            // Ends the delay's timer when a read woke the loop.
+            woken.Cancel();
+        }
+
+        return !cancellationToken.IsCancellationRequested;
     }
 
     private async Task<bool> WaitAsync(TimeSpan wait, CancellationToken cancellationToken)
@@ -1315,9 +1822,12 @@ public sealed class SnapshotAgentLoop : IDisposable
                     SortColumns = options.SortColumns,
                     KeepPublishes = scoped.KeepPublishes,
                     ScopedToItsTables = true,
+                    OwnershipGuard = ownershipGuard,
                 });
 
-                scopedPublishesCurrent.Add(scoped.SnapshotName);
+                // One whose pointer is out of date runs again at the next publish, which repairs it.
+                if (!WarnAboutThePointer($"Scoped publish '{scoped.SnapshotName}'", result))
+                    scopedPublishesCurrent.Add(scoped.SnapshotName);
                 runs.Add(new SnapshotAgentScopedPublishRun(scoped.SnapshotName, result, Error: null));
 
                 if (result.Status == SnapshotPublishStatus.Published)
@@ -1336,6 +1846,18 @@ public sealed class SnapshotAgentLoop : IDisposable
         }
 
         return runs;
+    }
+
+    /// <summary>True when the set is complete, but its pointer still names an older one.</summary>
+    private bool WarnAboutThePointer(string set, SnapshotPublishResult result)
+    {
+        if (result.StablePointerError is null)
+            return false;
+
+        Emit(SnapshotAgentEventLevel.Warning,
+            $"{set} is complete ({result.ManifestFile}), but its pointer could not be written. Readers of the pointer see " +
+            $"the previous set until the next publish repairs it: {result.StablePointerError}");
+        return true;
     }
 
     /// <summary>
