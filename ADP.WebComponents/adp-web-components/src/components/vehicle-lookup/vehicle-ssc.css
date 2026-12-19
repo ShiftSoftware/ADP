@@ -1118,6 +1118,34 @@
   }
 }
 
+/* Three columns fit here, so customer mode keeps the wide layout. */
+@container ssc-panel (width > 720px) and (width <= 960px) {
+  .ssc-grid.is-customer {
+    grid-template-columns: minmax(auto, max-content) minmax(200px, 1fr) minmax(auto, max-content);
+  }
+
+  .is-customer .ssc-lead-columns > .ssc-description {
+    display: flex;
+  }
+
+  .is-customer .ssc-description {
+    grid-column: 2;
+  }
+
+  .is-customer .ssc-status {
+    grid-column: 3;
+  }
+
+  .is-customer .ssc-row {
+    grid-template-rows: auto;
+  }
+
+  .is-customer .ssc-row > .ssc-cell {
+    grid-row: 1;
+    padding: 12px;
+  }
+}
+
 /* ---------------------------------------------------------------------------------------------
    Narrow panels: each row becomes a labelled card
    ------------------------------------------------------------------------------------------- */

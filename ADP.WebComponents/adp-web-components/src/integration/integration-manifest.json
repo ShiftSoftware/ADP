@@ -384,7 +384,7 @@
       "wireContract": "adp.vehicle-ssc.v1",
       "supportedLocales": ["en", "ar", "ku", "ru"],
       "host": {
-        "properties": ["baseUrl", "language", "coreOnly", "disableVinValidation", "queryString", "lookupQueryString", "showTrace"],
+        "properties": ["baseUrl", "language", "coreOnly", "disableVinValidation", "queryString", "lookupQueryString", "showTrace", "customerMode"],
         "methods": ["fetchVin"],
         "sequence": ["load module", "wait for custom element definition", "set properties", "call a documented method"],
         "owns": ["lookup request", "response handling", "loading and error state", "campaign rendering", "repair-status trace fetch"]
@@ -402,6 +402,7 @@
           { "name": "companyIntegrationId", "attribute": "company-integration-id", "type": "string", "default": null, "mutable": false, "required": false },
           { "name": "coreOnly", "attribute": "core-only", "type": "boolean", "default": null, "mutable": false, "required": false },
           { "name": "customerEmail", "attribute": "customer-email", "type": "string", "default": null, "mutable": false, "required": false },
+          { "name": "customerMode", "attribute": "customer-mode", "type": "boolean", "default": null, "mutable": false, "required": false },
           { "name": "customerName", "attribute": "customer-name", "type": "string", "default": null, "mutable": false, "required": false },
           { "name": "customerPhone", "attribute": "customer-phone", "type": "string", "default": null, "mutable": false, "required": false },
           { "name": "disableVinValidation", "attribute": "disable-vin-validation", "type": "boolean", "default": null, "mutable": false, "required": false },
@@ -475,6 +476,7 @@
           "Replaces the campaign half of the retired vehicle-warranty-details; warranty coverage is vehicle-warranty-timeline.",
           "Unauthorized campaign lookup and reCAPTCHA configuration are host policy and remain optional raw API properties.",
           "showTrace exposes claim and invoice details per campaign; the host gates it on its own permission check and its endpoint must honour ?trace=ssc.",
+          "customerMode (default false) is the view for a public page: open campaigns only, with code, description and repair status, and no trace. It hides fields in the panel, not in the response.",
           "A lookup-logging flag belongs in lookupQueryString, which joins the lookup request only: the trace request re-reads a lookup already logged and never carries it. The host endpoint must refuse to log traced requests as well (the ADP lookup service does).",
           "Opening a campaign's evidence brings its row to the top of the page and follows the page while the drawer opens; a host whose fixed header covers the top of the page sets scroll-padding-top on its scroll container."
         ]

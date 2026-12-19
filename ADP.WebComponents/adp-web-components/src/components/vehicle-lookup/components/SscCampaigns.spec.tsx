@@ -19,6 +19,7 @@ type RenderOptions = {
   checkStatus?: ManufacturerCheckStatus | null;
   error?: string;
   showTrace?: boolean;
+  customerMode?: boolean;
   onRunLookup?: () => void;
 };
 
@@ -34,6 +35,7 @@ const render = ({
   checkStatus,
   error,
   showTrace = false,
+  customerMode = false,
   onRunLookup = () => undefined,
 }: RenderOptions) =>
   newSpecPage({
@@ -53,6 +55,7 @@ const render = ({
         error={error}
         onRunLookup={onRunLookup}
         showTrace={showTrace}
+        customerMode={customerMode}
         traces={{}}
         traceLoading={false}
         onToggleTrace={() => undefined}
@@ -230,6 +233,22 @@ describe('SscCampaigns', () => {
     expect(page.body.querySelector('.ssc-trace .trace-head-code')?.textContent).toBe(authorizedVehicle.ssc?.[0]?.sscCode);
     expect(noticeText(page)).toBe('');
     expect(page.body.textContent).not.toContain(sscLocale.unauthorizedCheck);
+  });
+
+  it('shows a customer the open campaigns only, and none of the workshop’s columns', async () => {
+    const campaigns = authorizedVehicle.ssc ?? [];
+    const page = await render({ authorized: true, campaigns, customerMode: true });
+
+    expect(rows(page)).toHaveLength(1);
+    expect(rows(page)[0].querySelector('.ssc-code')?.textContent).toBe(campaigns.find(item => !item.repaired)?.sscCode);
+    expect(badge(page)?.textContent).toBe(sscLocale.pendingCampaign);
+    expect(page.body.querySelector('.ssc-labors, .ssc-parts')).toBeNull();
+
+    const repaired = await render({ authorized: true, campaigns: campaigns.filter(item => item.repaired), customerMode: true });
+
+    expect(rows(repaired)).toHaveLength(0);
+    expect(verdictOf(repaired)).toBe('positive');
+    expect(noticeText(repaired)).toBe(sscLocale.noRecall);
   });
 
   it('tells the reader the check was skipped for this vehicle, and offers to run it', async () => {

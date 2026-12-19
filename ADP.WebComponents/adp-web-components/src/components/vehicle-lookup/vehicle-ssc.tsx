@@ -324,6 +324,8 @@ export class VehicleSsc implements MultiLingual, VehicleInfoLayoutInterface, Veh
 
   /** Shows a per-campaign "why this status?" control. The host gates it on its own permission check; the trace lists claim and invoice details. */
   @Prop() showTrace: boolean = false;
+  /** For a public page the vehicle's owner reads: lists open campaigns only, without labor codes, parts or `showTrace`. */
+  @Prop() customerMode: boolean = false;
   /**
    * The reCAPTCHA site key the real widget is rendered with. Production needs it to offer the
    * manufacturer check for an unauthorized vehicle; the stand-in widget (`isDev`, `mockRecaptcha`)
@@ -690,6 +692,10 @@ export class VehicleSsc implements MultiLingual, VehicleInfoLayoutInterface, Veh
   /** The VIN the cached traces belong to; a lookup for another vehicle invalidates them. */
   private tracesVin?: string;
 
+  private get traceOffered(): boolean {
+    return this.showTrace && !this.customerMode;
+  }
+
   private resetTraces() {
     this.traceAbortController?.abort();
     this.stopFollowingDrawer();
@@ -784,7 +790,7 @@ export class VehicleSsc implements MultiLingual, VehicleInfoLayoutInterface, Veh
   private followOpenDrawer() {
     const key = openDrawerKey({
       campaigns: this.vehicleLookup?.ssc,
-      showTrace: this.showTrace,
+      showTrace: this.traceOffered,
       openTraceKey: this.openTraceKey,
       traces: this.traces,
       traceLoading: this.traceLoading,
@@ -839,6 +845,7 @@ export class VehicleSsc implements MultiLingual, VehicleInfoLayoutInterface, Veh
       // always matches the widget rendered into it, whatever the mode is flipped to afterwards.
       checkAvailable: this.showRecaptcha,
       checkStatus: this.recaptchaRes?.status,
+      customerMode: this.customerMode,
       error: this.isError ? this.locale.sharedLocales.errors[this.errorMessage] || this.locale.sharedLocales.errors.wildCard : undefined,
     };
   }
@@ -898,7 +905,7 @@ export class VehicleSsc implements MultiLingual, VehicleInfoLayoutInterface, Veh
               checking={this.checkingUnauthorizedSSC}
               retainedBody={this.retainedBody}
               onRunLookup={this.runSkippedLookup}
-              showTrace={this.showTrace}
+              showTrace={this.traceOffered}
               openTraceKey={this.openTraceKey}
               traces={this.traces}
               traceLoading={this.traceLoading}
