@@ -567,37 +567,56 @@ export class VehicleSsc implements MultiLingual, VehicleInfoLayoutInterface, Veh
       return;
     }
 
-    // Resolved at call time: the token handed over with the search may have expired by the time
-    // the visitor completes the captcha.
-    const headers = await resolveRequestHeaders(this);
+    let sscLookupStatus: number | undefined;
+    let status: ManufacturerCheckStatus | undefined;
 
-    const response = await adpFetch(
-      requestInfo('lookup', this.el),
-      `${this.unauthorizedSscLookupBaseUrl}${newVehicleLookup?.vin}/${newVehicleLookup?.sscLogId}?${this.unauthorizedSscLookupQueryString}`,
-      {
-        signal: this.abortController.signal,
-        headers: {
-          ...headers,
-          'Ssc-Recaptcha-Token': recaptchaToken,
+    try {
+      // Resolved at call time: the token handed over with the search may have expired by the time
+      // the visitor completes the captcha.
+      const headers = await resolveRequestHeaders(this);
+
+      const response = await adpFetch(
+        requestInfo('lookup', this.el),
+        `${this.unauthorizedSscLookupBaseUrl}${newVehicleLookup?.vin}/${newVehicleLookup?.sscLogId}?${this.unauthorizedSscLookupQueryString}`,
+        {
+          signal: this.abortController.signal,
+          headers: {
+            ...headers,
+            'Ssc-Recaptcha-Token': recaptchaToken,
+          },
         },
-      },
-    );
+      );
 
-    const vinResponse = await response.json();
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
-    // A newer lookup started while the manufacturer was answering: this answer is for a vehicle no longer shown.
+      sscLookupStatus = (await response.json())?.sscLookupStatus;
+      status = sscLookupStatus === 0 ? 'noRecall' : sscLookupStatus === 1 ? 'recallExists' : sscLookupStatus === 2 ? 'noApplicableVehicleFound' : undefined;
+
+      // 3 is the manufacturer's own error: no answer to show.
+      if (!status) throw new Error(`Unexpected manufacturer answer: ${sscLookupStatus}`);
+    } catch (error) {
+      // A newer lookup started while the manufacturer was answering: this answer is for a vehicle no longer shown.
+      if (isAbort(error) || this.networkTimeoutRef !== scopedTimeoutRef) return;
+
+      console.error('SSC manufacturer check failed', error);
+      this.offerManufacturerCheckAgain(newVehicleLookup, scopedTimeoutRef);
+      return;
+    }
+
     if (this.networkTimeoutRef !== scopedTimeoutRef) return;
 
-    if (!vinResponse) throw new Error('wrongResponseFormat');
-
     this.checkingUnauthorizedSSC = false;
+    this.recaptchaRes = { status };
 
-    this.recaptchaRes = {
-      status:
-        vinResponse.sscLookupStatus === 0 ? 'noRecall' : vinResponse.sscLookupStatus === 1 ? 'recallExists' : vinResponse.sscLookupStatus === 2 ? 'noApplicableVehicleFound' : null,
-    };
+    smartInvokable.bind(this)(this.unauthorizedSscLookupResponse, sscLookupStatus);
+  }
 
-    smartInvokable.bind(this)(this.unauthorizedSscLookupResponse, vinResponse.sscLookupStatus);
+  /** A failed check ends its spinner and puts the widget back, unticked, so the visitor can try again. */
+  private offerManufacturerCheckAgain(newVehicleLookup: VehicleLookupDTO, scopedTimeoutRef: ReturnType<typeof setTimeout>) {
+    this.checkingUnauthorizedSSC = false;
+    this.devRecaptchaChecked = false;
+
+    if (!this.useMockRecaptchaWidget) void this.armRealRecaptcha(newVehicleLookup, scopedTimeoutRef);
   }
 
   disconnectedCallback() {

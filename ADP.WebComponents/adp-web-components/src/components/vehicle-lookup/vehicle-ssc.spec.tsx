@@ -163,6 +163,33 @@ describe('vehicle-ssc', () => {
     expect(shadow(page).textContent).not.toContain(sscLocale.noCampaigns);
   }, 15000);
 
+  it('ends the spinner and offers the check again when the manufacturer check fails', async () => {
+    const page = await newSpecPage({
+      components: [VehicleSsc],
+      html: '<vehicle-ssc mock-recaptcha="true" disable-vin-validation="true" unauthorized-ssc-lookup-base-url="https://check.invalid/"></vehicle-ssc>',
+    });
+
+    const localeFetch = (global as any).fetch;
+    (global as any).fetch = (url: string, init?: RequestInit) =>
+      String(url).startsWith('https://check.invalid/') ? Promise.resolve({ ok: false, status: 500, json: () => Promise.reject(new SyntaxError()) }) : localeFetch(url, init);
+
+    try {
+      await (page.rootInstance as VehicleSsc).fetchVin({ ...vehicleLookupMocks[UNKNOWN_VIN], sscLogId: 'log-1' } as any);
+      await page.waitForChanges();
+
+      (shadow(page).querySelector('.dev-recaptcha') as HTMLElement).click();
+      await wait(50);
+      await page.waitForChanges();
+
+      expect(phaseOf(page)).toBe('settled');
+      expect(shadow(page).querySelector('.ssc-checking-slot')?.getAttribute('data-open')).toBe('false');
+      expect(noticeText(page)).toBe(sscLocale.unauthorizedCheck);
+      expect(shadow(page).querySelector('.dev-recaptcha-checkbox.checked')).toBeNull();
+    } finally {
+      (global as any).fetch = localeFetch;
+    }
+  });
+
   it('resets the check on the next lookup', async () => {
     const page = await newPage();
     await lookup(page, UNKNOWN_VIN);
