@@ -1,6 +1,6 @@
 {
   "title": "Special Service Campaigns",
-  "open": "Open",
+  "open": "Needs repair",
   "repaired": "Repaired",
   "noCampaigns": "No special service campaign affects this vehicle.",
   "code": "Campaign",
@@ -63,5 +63,5 @@
   "traceVerdictWarrantyClaim": "Repaired according to a warranty claim.",
   "traceVerdictServiceHistory": "Repaired according to the service history.",
   "customerActionTitle": "What to do next",
-  "customerAction": "Your vehicle needs this work under a manufacturer service campaign. Please visit an authorized service center as soon as possible to have it done free of charge."
+  "customerAction": "Your vehicle needs this work under a manufacturer service campaign. Please visit an authorized service center as soon as possible to have it done."
 }
