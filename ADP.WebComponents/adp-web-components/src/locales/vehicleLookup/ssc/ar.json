@@ -61,5 +61,7 @@
   "traceVerdictOpen": "لم يتم العثور على دليل مؤهل، لذا لا تزال الحملة مفتوحة.",
   "traceVerdictSSCRecord": "تم الإصلاح بحسب سجل الحملة.",
   "traceVerdictWarrantyClaim": "تم الإصلاح بحسب مطالبة ضمان.",
-  "traceVerdictServiceHistory": "تم الإصلاح بحسب سجل الخدمة."
+  "traceVerdictServiceHistory": "تم الإصلاح بحسب سجل الخدمة.",
+  "customerActionTitle": "ماذا تفعل الآن",
+  "customerAction": "تحتاج مركبتك إلى هذه الأعمال ضمن حملة خدمة من الشركة المصنّعة. يرجى زيارة مركز خدمة معتمد في أقرب وقت ممكن لإجرائها مجانًا."
 }

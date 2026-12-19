@@ -64,6 +64,8 @@ const sscSchema = yupTypeMapper([
   'traceVerdictSSCRecord',
   'traceVerdictWarrantyClaim',
   'traceVerdictServiceHistory',
+  'customerActionTitle',
+  'customerAction',
 ]);
 
 export default sscSchema;

@@ -245,12 +245,15 @@ describe('SscCampaigns', () => {
     expect(rows(page)[0].querySelector('.ssc-code')?.textContent).toBe(campaigns.find(item => !item.repaired)?.sscCode);
     expect(badge(page)?.textContent).toBe(sscLocale.pendingCampaign);
     expect(page.body.querySelector('.ssc-labors, .ssc-parts')).toBeNull();
+    expect(page.body.querySelector('.ssc-action-slot')?.getAttribute('data-open')).toBe('true');
+    expect(page.body.querySelector('.ssc-action-text')?.textContent).toBe(sscLocale.customerAction);
 
     const repaired = await render({ authorized: true, campaigns: campaigns.filter(item => item.repaired), customerMode: true });
 
     expect(rows(repaired)).toHaveLength(0);
     expect(verdictOf(repaired)).toBe('positive');
     expect(noticeText(repaired)).toBe(sscLocale.noRecall);
+    expect(repaired.body.querySelector('.ssc-action-slot')?.getAttribute('data-open')).toBe('false');
   });
 
   it('tells the reader the check was skipped for this vehicle, and offers to run it', async () => {

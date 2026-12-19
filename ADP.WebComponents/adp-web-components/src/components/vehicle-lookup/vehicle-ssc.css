@@ -975,6 +975,41 @@
    Body: the check was skipped for this vehicle
    ------------------------------------------------------------------------------------------- */
 
+.ssc-action-slot {
+  grid-column: 1 / -1;
+}
+
+.ssc-action {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin: 4px 20px 18px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  color: var(--blue-dark);
+  background: var(--blue-tint);
+  box-shadow: inset 0 0 0 1px var(--blue-rim);
+}
+
+.ssc-action-icon {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+}
+
+.ssc-action-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.ssc-action-text {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
 .ssc-check-stack {
   grid-column: 1 / -1;
 }
@@ -1326,6 +1361,10 @@
   .ssc-check,
   .ssc-run {
     padding: 14px 14px 16px;
+  }
+
+  .ssc-action {
+    margin: 4px 14px 14px;
   }
 
   .trace-step-head,
