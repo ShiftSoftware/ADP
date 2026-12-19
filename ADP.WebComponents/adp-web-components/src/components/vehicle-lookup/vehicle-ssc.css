@@ -339,6 +339,7 @@
 }
 
 .ssc-row > .ssc-cell {
+  align-self: center;
   padding: 12px;
 }
 
@@ -1099,14 +1100,17 @@
     grid-template-rows: auto auto;
   }
 
+  /* Code and description are one stacked pair, centred together against the spanning cells. */
   .ssc-row > .ssc-code {
     grid-row: 1;
+    align-self: end;
     padding-bottom: 2px;
   }
 
   .ssc-row > .ssc-description {
     grid-column: 1;
     grid-row: 2;
+    align-self: start;
     padding-top: 0;
   }
 
@@ -1142,6 +1146,7 @@
 
   .is-customer .ssc-row > .ssc-cell {
     grid-row: 1;
+    align-self: center;
     padding: 12px;
   }
 }
@@ -1189,6 +1194,10 @@
 
   .ssc-row > .ssc-cell {
     padding: 0;
+  }
+
+  .ssc-row > .ssc-cell:not(.ssc-code) {
+    align-self: stretch;
   }
 
   .ssc-row > .ssc-cell::before {
