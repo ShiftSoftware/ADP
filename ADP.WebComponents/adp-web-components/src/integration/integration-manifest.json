@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "package": "adp-web-components",
-  "packageVersion": "0.4.36",
+  "packageVersion": "0.4.37",
   "outputFamily": "per-component",
   "components": [
     {
@@ -384,7 +384,7 @@
       "wireContract": "adp.vehicle-ssc.v1",
       "supportedLocales": ["en", "ar", "ku", "ru"],
       "host": {
-        "properties": ["baseUrl", "language", "coreOnly", "disableVinValidation", "queryString", "lookupQueryString", "showTrace", "customerMode"],
+        "properties": ["baseUrl", "language", "coreOnly", "disableVinValidation", "queryString", "lookupQueryString", "showTrace", "customerMode", "lookupRecaptchaKey"],
         "methods": ["fetchVin"],
         "sequence": ["load module", "wait for custom element definition", "set properties", "call a documented method"],
         "owns": ["lookup request", "response handling", "loading and error state", "campaign rendering", "repair-status trace fetch"]
@@ -416,7 +416,7 @@
           },
           { "name": "headers", "type": "object", "default": null, "mutable": false, "required": false },
           { "name": "isDev", "attribute": "is-dev", "type": "boolean", "default": null, "mutable": false, "required": false },
-          { "name": "language", "attribute": "language", "type": "\"ar\" | \"en\" | \"ku\" | \"ru\"", "default": null, "mutable": false, "required": false },
+          { "name": "language", "attribute": "language", "type": "\"ar\" | \"en\" | \"ku\" | \"ru\"", "default": null, "mutable": true, "required": false },
           {
             "name": "loadedResponse",
             "attribute": "loaded-response",
@@ -434,6 +434,7 @@
             "required": false
           },
           { "name": "lookupQueryString", "attribute": "lookup-query-string", "type": "string", "default": null, "mutable": false, "required": false },
+          { "name": "lookupRecaptchaKey", "attribute": "lookup-recaptcha-key", "type": "string", "default": null, "mutable": false, "required": false },
           { "name": "mockRecaptcha", "attribute": "mock-recaptcha", "type": "boolean", "default": null, "mutable": false, "required": false },
           { "name": "queryString", "attribute": "query-string", "type": "string", "default": null, "mutable": false, "required": false },
           { "name": "recaptchaKey", "attribute": "recaptcha-key", "type": "string", "default": null, "mutable": false, "required": false },
@@ -477,6 +478,7 @@
           "Unauthorized campaign lookup and reCAPTCHA configuration are host policy and remain optional raw API properties.",
           "showTrace exposes claim and invoice details per campaign; the host gates it on its own permission check and its endpoint must honour ?trace=ssc.",
           "customerMode (default false) is the view for a public page: open campaigns only, with code, description and repair status, and no trace. It hides fields in the panel, not in the response.",
+          "lookupRecaptchaKey is the reCAPTCHA v3 key a public lookup endpoint checks: the component loads Google's script and sends a fresh Recaptcha-Token header with every request. A page that loads the script itself must use the same key.",
           "A lookup-logging flag belongs in lookupQueryString, which joins the lookup request only: the trace request re-reads a lookup already logged and never carries it. The host endpoint must refuse to log traced requests as well (the ADP lookup service does).",
           "Opening a campaign's evidence brings its row to the top of the page and follows the page while the drawer opens; a host whose fixed header covers the top of the page sets scroll-padding-top on its scroll container."
         ]

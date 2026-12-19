@@ -28,7 +28,7 @@ import { ComponentLocale, ErrorKeys, getLocaleLanguage, getSharedLocal, Language
 
 declare const grecaptcha: Grecaptcha;
 
-const RECAPTCHA_SCRIPT_SRC = 'https://www.google.com/recaptcha/api.js?render=explicit';
+const RECAPTCHA_SCRIPT_SRC = 'https://www.google.com/recaptcha/api.js';
 
 /** The --settle token (lookup-tokens.css) when the stylesheet cannot be read, as in tests. */
 const DEFAULT_SETTLE_MS = 480;
@@ -337,6 +337,12 @@ export class VehicleSsc implements MultiLingual, VehicleInfoLayoutInterface, Veh
   @Prop() recaptchaKey: string = '';
   /** Renders a click-to-pass stand-in for the reCAPTCHA widget. Implied by `isDev`; the real widget is only ever used in production mode. */
   @Prop() mockRecaptcha: boolean = false;
+  /**
+   * The reCAPTCHA v3 site key a public lookup endpoint checks. With it the component loads Google's script
+   * and sends a fresh `Recaptcha-Token` header with every request it makes. A page that loads Google's
+   * script itself must load it with this same key.
+   */
+  @Prop() lookupRecaptchaKey: string = '';
   @Prop() unauthorizedSscLookupBaseUrl: string = '';
   @Prop() unauthorizedSscLookupQueryString: string = '';
 
@@ -484,39 +490,69 @@ export class VehicleSsc implements MultiLingual, VehicleInfoLayoutInterface, Veh
   /** Loads Google's script and renders the widget into a body-level portal, once per element. */
   private ensureRealRecaptcha(): Promise<void> {
     if (!this.recaptchaReady) {
-      this.recaptchaReady = new Promise<void>((resolve, reject) => {
-        if (!this.recaptchaPortalEl) {
-          this.recaptchaPortalEl = document.createElement('div');
-          this.recaptchaPortalEl.style.cssText = 'position: fixed; z-index: 1; display: none;';
-          document.body.appendChild(this.recaptchaPortalEl);
-        }
+      if (!this.recaptchaPortalEl) {
+        this.recaptchaPortalEl = document.createElement('div');
+        this.recaptchaPortalEl.style.cssText = 'position: fixed; z-index: 1; display: none;';
+        document.body.appendChild(this.recaptchaPortalEl);
+      }
 
-        const renderWidget = () =>
-          grecaptcha.ready(() => {
-            this.recaptchaWidgetId = grecaptcha.render(this.recaptchaPortalEl, { sitekey: this.recaptchaKey });
-            resolve();
-          });
-
-        if (typeof grecaptcha !== 'undefined' && typeof grecaptcha?.render === 'function') {
-          renderWidget();
-          return;
-        }
-
-        const script = document.createElement('script');
-        script.src = RECAPTCHA_SCRIPT_SRC;
-        script.async = true;
-        script.defer = true;
-        script.onload = renderWidget;
-        script.onerror = () => {
+      this.recaptchaReady = this.loadRecaptchaScript().then(
+        () => {
+          this.recaptchaWidgetId = grecaptcha.render(this.recaptchaPortalEl, { sitekey: this.recaptchaKey });
+        },
+        error => {
           this.recaptchaReady = undefined;
-          reject(new Error('reCAPTCHA script failed to load'));
-        };
-        document.head.appendChild(script);
-      });
+          throw error;
+        },
+      );
     }
 
     return this.recaptchaReady;
   }
+
+  private recaptchaScript?: Promise<void>;
+
+  /**
+   * Google's script, once per page, shared by the lookup token and the checkbox widget. Loaded with the
+   * lookup key when there is one, which the widget can render with too; a script the page already
+   * loaded is waited for, never loaded twice.
+   */
+  private loadRecaptchaScript(): Promise<void> {
+    if (!this.recaptchaScript) {
+      this.recaptchaScript = new Promise<void>((resolve, reject) => {
+        const ready = () => grecaptcha.ready(() => resolve());
+
+        if (typeof grecaptcha !== 'undefined' && typeof grecaptcha?.ready === 'function') {
+          ready();
+          return;
+        }
+
+        const existing = document.querySelector<HTMLScriptElement>('script[src*="recaptcha/api.js"]');
+        const script = existing ?? document.createElement('script');
+        script.addEventListener('load', ready);
+        script.addEventListener('error', () => {
+          this.recaptchaScript = undefined;
+          reject(new Error('reCAPTCHA script failed to load'));
+        });
+
+        if (existing) return;
+
+        script.src = `${RECAPTCHA_SCRIPT_SRC}?render=${this.lookupRecaptchaKey ? encodeURIComponent(this.lookupRecaptchaKey) : 'explicit'}`;
+        script.async = true;
+        script.defer = true;
+        document.head.appendChild(script);
+      });
+    }
+
+    return this.recaptchaScript;
+  }
+
+  perRequestHeaders = async (): Promise<Record<string, string>> => {
+    if (!this.lookupRecaptchaKey || this.isDev) return {};
+
+    await this.loadRecaptchaScript();
+    return { 'Recaptcha-Token': await grecaptcha.execute(this.lookupRecaptchaKey, { action: 'submit' }) };
+  };
 
   private hideRealRecaptcha() {
     this.stopFollowingPlaceholder();

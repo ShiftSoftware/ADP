@@ -10,6 +10,7 @@ import { SscRepairTraceWarrantyClaimDTO } from '~types/generated/vehicle-lookup/
 import { LookupHeadWait, VerdictState } from '~features/vehicle-info-layout';
 import { CarFrontIcon } from '~assets/car-front-icon';
 import { SearchIcon } from '~assets/search-icon';
+import { InfoIcon } from '~assets/info-icon';
 
 import { BADGE_GLYPHS } from './glyphs';
 
@@ -574,6 +575,7 @@ export const SscCampaigns: FunctionalComponent<Props> = (props, children) => {
 
   const items = props.vehicleLoaded && props.authorized !== false ? campaignsOf(props.campaigns, customerMode) : [];
   const openDrawer = openDrawerKey(props);
+  const actionOpen = bodyOpen && body === 'rows';
 
   return (
     <section class="ssc-card" data-verdict={verdict.state} data-phase={busy ? 'busy' : 'settled'}>
@@ -753,6 +755,21 @@ export const SscCampaigns: FunctionalComponent<Props> = (props, children) => {
               )}
             </div>
           </div>
+
+          {/* A customer reading campaign codes is told what to do; it slides with the rows. */}
+          {customerMode && (
+            <div class="ssc-action-slot collapsible" data-open={actionOpen ? 'true' : 'false'} role={roles ? 'row' : null} aria-hidden={actionOpen ? null : 'true'}>
+              <div class="collapsible-body">
+                <div class="ssc-action" role={roles ? 'cell' : null}>
+                  <InfoIcon class="ssc-action-icon" />
+                  <div>
+                    <strong class="ssc-action-title">{locale.customerActionTitle}</strong>
+                    <p class="ssc-action-text">{locale.customerAction}</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </section>
