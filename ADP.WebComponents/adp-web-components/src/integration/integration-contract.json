@@ -90,7 +90,7 @@
       "wireContract": "adp.vehicle-ssc.v1",
       "supportedLocales": ["en", "ar", "ku", "ru"],
       "host": {
-        "properties": ["baseUrl", "language", "coreOnly", "disableVinValidation", "queryString", "lookupQueryString", "showTrace"],
+        "properties": ["baseUrl", "language", "coreOnly", "disableVinValidation", "queryString", "lookupQueryString", "showTrace", "customerMode"],
         "methods": ["fetchVin"],
         "owns": ["lookup request", "response handling", "loading and error state", "campaign rendering", "repair-status trace fetch"]
       },
@@ -100,6 +100,7 @@
           "Replaces the campaign half of the retired vehicle-warranty-details; warranty coverage is vehicle-warranty-timeline.",
           "Unauthorized campaign lookup and reCAPTCHA configuration are host policy and remain optional raw API properties.",
           "showTrace exposes claim and invoice details per campaign; the host gates it on its own permission check and its endpoint must honour ?trace=ssc.",
+          "customerMode (default false) is the view for a public page: open campaigns only, with code, description and repair status, and no trace. It hides fields in the panel, not in the response.",
           "A lookup-logging flag belongs in lookupQueryString, which joins the lookup request only: the trace request re-reads a lookup already logged and never carries it. The host endpoint must refuse to log traced requests as well (the ADP lookup service does).",
           "Opening a campaign's evidence brings its row to the top of the page and follows the page while the drawer opens; a host whose fixed header covers the top of the page sets scroll-padding-top on its scroll container."
         ]
@@ -1081,7 +1082,13 @@
           "onOpenChange"
         ],
         "methods": ["open", "close"],
-        "owns": ["camera access and lens choice", "frame capture, OCR request and sticker decoding", "VIN validation", "the full-screen sheet on phones and the popup on wider screens", "body overflow hidden while open, auto after close"]
+        "owns": [
+          "camera access and lens choice",
+          "frame capture, OCR request and sticker decoding",
+          "VIN validation",
+          "the full-screen sheet on phones and the popup on wider screens",
+          "body overflow hidden while open, auto after close"
+        ]
       },
       "runtimeAssets": {
         "locales": null,

@@ -54,7 +54,8 @@
           <p class="lede text-base-content/70 mt-2 text-sm">
             Every safety recall on the vehicle with its repair status, labor codes and parts. With <code>show-trace</code> each row opens the evidence behind its status — the
             campaign record, every warranty claim, the matching service-history lines. An unauthorized vehicle falls back to a reCAPTCHA-gated check with the manufacturer.
-            Generated environments with trace fixtures are available from the harness rail.
+            <strong class="text-accent">Customer mode</strong> turns on <code>customer-mode</code>, the view for a public page: open campaigns only, with no labor codes, parts or
+            evidence. Generated environments with trace fixtures are available from the harness rail.
           </p>
         </aside>
       </div>
@@ -63,6 +64,18 @@
       <div class="showcase-stage flex flex-col gap-3" :dir="dir">
         <!-- Generated fixtures. This page has no field of its own — the chips are the search — so they get a dashed card above the component. -->
         <div data-harness-fixtures class="card border-base-300 bg-base-100 border border-dashed p-3" x-cloak></div>
+
+        <!-- Host configuration, not harness chrome: what a host sets on the element. -->
+        <div
+          class="card border-base-300 bg-base-100 flex flex-row flex-wrap items-center gap-x-6 gap-y-2 border p-3"
+          x-data="{ customerMode: false }"
+          x-effect="document.querySelector('#subject').customerMode = customerMode"
+        >
+          <label class="flex cursor-pointer items-center gap-2 text-sm">
+            <input type="checkbox" class="toggle toggle-sm toggle-primary" x-model="customerMode" />
+            Customer mode
+          </label>
+        </div>
 
         <!-- No card of the page's own around the component: the component draws the design language's card itself. -->
         <div class="frame">

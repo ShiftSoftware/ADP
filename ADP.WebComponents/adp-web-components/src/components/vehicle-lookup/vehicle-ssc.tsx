@@ -1,6 +1,7 @@
 import { Component, Element, Event, EventEmitter, Host, Method, Prop, State, Watch, forceUpdate, h } from '@stencil/core';
 
 import cn from '~lib/cn';
+import getLanguageFromUrl from '~lib/get-language-from-url';
 import { Grecaptcha } from '~lib/recaptcha';
 import { revealBelow } from '~lib/reveal-below';
 import { createHeightChangeAnnouncer } from '~lib/flexible-parents';
@@ -72,11 +73,13 @@ const isAbort = (error: unknown) => (error as DOMException)?.name === 'AbortErro
 export class VehicleSsc implements MultiLingual, VehicleInfoLayoutInterface, VehicleLookupComponent, BlazorInvokable {
   // #region Localization
 
-  @Prop() language: LanguageKeys = 'en';
+  /** Taken from the page address (/english, /arabic, ?lang=…) when the host sets none, as the forms do. */
+  @Prop({ mutable: true }) language: LanguageKeys;
 
   @State() locale: ComponentLocale<typeof sscSchema> = { sharedLocales: sharedLocalesSchema.getDefault(), ...sscSchema.getDefault() };
 
   async componentWillLoad() {
+    if (!this.language) this.language = getLanguageFromUrl();
     await this.changeLanguage(this.language);
   }
 
@@ -324,6 +327,8 @@ export class VehicleSsc implements MultiLingual, VehicleInfoLayoutInterface, Veh
 
   /** Shows a per-campaign "why this status?" control. The host gates it on its own permission check; the trace lists claim and invoice details. */
   @Prop() showTrace: boolean = false;
+  /** For a public page the vehicle's owner reads: lists open campaigns only, without labor codes, parts or `showTrace`. */
+  @Prop() customerMode: boolean = false;
   /**
    * The reCAPTCHA site key the real widget is rendered with. Production needs it to offer the
    * manufacturer check for an unauthorized vehicle; the stand-in widget (`isDev`, `mockRecaptcha`)
@@ -565,37 +570,56 @@ export class VehicleSsc implements MultiLingual, VehicleInfoLayoutInterface, Veh
       return;
     }
 
-    // Resolved at call time: the token handed over with the search may have expired by the time
-    // the visitor completes the captcha.
-    const headers = await resolveRequestHeaders(this);
+    let sscLookupStatus: number | undefined;
+    let status: ManufacturerCheckStatus | undefined;
 
-    const response = await adpFetch(
-      requestInfo('lookup', this.el),
-      `${this.unauthorizedSscLookupBaseUrl}${newVehicleLookup?.vin}/${newVehicleLookup?.sscLogId}?${this.unauthorizedSscLookupQueryString}`,
-      {
-        signal: this.abortController.signal,
-        headers: {
-          ...headers,
-          'Ssc-Recaptcha-Token': recaptchaToken,
+    try {
+      // Resolved at call time: the token handed over with the search may have expired by the time
+      // the visitor completes the captcha.
+      const headers = await resolveRequestHeaders(this);
+
+      const response = await adpFetch(
+        requestInfo('lookup', this.el),
+        `${this.unauthorizedSscLookupBaseUrl}${newVehicleLookup?.vin}/${newVehicleLookup?.sscLogId}?${this.unauthorizedSscLookupQueryString}`,
+        {
+          signal: this.abortController.signal,
+          headers: {
+            ...headers,
+            'Ssc-Recaptcha-Token': recaptchaToken,
+          },
         },
-      },
-    );
+      );
 
-    const vinResponse = await response.json();
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
-    // A newer lookup started while the manufacturer was answering: this answer is for a vehicle no longer shown.
+      sscLookupStatus = (await response.json())?.sscLookupStatus;
+      status = sscLookupStatus === 0 ? 'noRecall' : sscLookupStatus === 1 ? 'recallExists' : sscLookupStatus === 2 ? 'noApplicableVehicleFound' : undefined;
+
+      // 3 is the manufacturer's own error: no answer to show.
+      if (!status) throw new Error(`Unexpected manufacturer answer: ${sscLookupStatus}`);
+    } catch (error) {
+      // A newer lookup started while the manufacturer was answering: this answer is for a vehicle no longer shown.
+      if (isAbort(error) || this.networkTimeoutRef !== scopedTimeoutRef) return;
+
+      console.error('SSC manufacturer check failed', error);
+      this.offerManufacturerCheckAgain(newVehicleLookup, scopedTimeoutRef);
+      return;
+    }
+
     if (this.networkTimeoutRef !== scopedTimeoutRef) return;
 
-    if (!vinResponse) throw new Error('wrongResponseFormat');
-
     this.checkingUnauthorizedSSC = false;
+    this.recaptchaRes = { status };
 
-    this.recaptchaRes = {
-      status:
-        vinResponse.sscLookupStatus === 0 ? 'noRecall' : vinResponse.sscLookupStatus === 1 ? 'recallExists' : vinResponse.sscLookupStatus === 2 ? 'noApplicableVehicleFound' : null,
-    };
+    smartInvokable.bind(this)(this.unauthorizedSscLookupResponse, sscLookupStatus);
+  }
 
-    smartInvokable.bind(this)(this.unauthorizedSscLookupResponse, vinResponse.sscLookupStatus);
+  /** A failed check ends its spinner and puts the widget back, unticked, so the visitor can try again. */
+  private offerManufacturerCheckAgain(newVehicleLookup: VehicleLookupDTO, scopedTimeoutRef: ReturnType<typeof setTimeout>) {
+    this.checkingUnauthorizedSSC = false;
+    this.devRecaptchaChecked = false;
+
+    if (!this.useMockRecaptchaWidget) void this.armRealRecaptcha(newVehicleLookup, scopedTimeoutRef);
   }
 
   disconnectedCallback() {
@@ -689,6 +713,10 @@ export class VehicleSsc implements MultiLingual, VehicleInfoLayoutInterface, Veh
   private traceAbortController?: AbortController;
   /** The VIN the cached traces belong to; a lookup for another vehicle invalidates them. */
   private tracesVin?: string;
+
+  private get traceOffered(): boolean {
+    return this.showTrace && !this.customerMode;
+  }
 
   private resetTraces() {
     this.traceAbortController?.abort();
@@ -784,7 +812,7 @@ export class VehicleSsc implements MultiLingual, VehicleInfoLayoutInterface, Veh
   private followOpenDrawer() {
     const key = openDrawerKey({
       campaigns: this.vehicleLookup?.ssc,
-      showTrace: this.showTrace,
+      showTrace: this.traceOffered,
       openTraceKey: this.openTraceKey,
       traces: this.traces,
       traceLoading: this.traceLoading,
@@ -839,6 +867,7 @@ export class VehicleSsc implements MultiLingual, VehicleInfoLayoutInterface, Veh
       // always matches the widget rendered into it, whatever the mode is flipped to afterwards.
       checkAvailable: this.showRecaptcha,
       checkStatus: this.recaptchaRes?.status,
+      customerMode: this.customerMode,
       error: this.isError ? this.locale.sharedLocales.errors[this.errorMessage] || this.locale.sharedLocales.errors.wildCard : undefined,
     };
   }
@@ -898,7 +927,7 @@ export class VehicleSsc implements MultiLingual, VehicleInfoLayoutInterface, Veh
               checking={this.checkingUnauthorizedSSC}
               retainedBody={this.retainedBody}
               onRunLookup={this.runSkippedLookup}
-              showTrace={this.showTrace}
+              showTrace={this.traceOffered}
               openTraceKey={this.openTraceKey}
               traces={this.traces}
               traceLoading={this.traceLoading}

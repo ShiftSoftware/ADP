@@ -19,6 +19,7 @@ type RenderOptions = {
   checkStatus?: ManufacturerCheckStatus | null;
   error?: string;
   showTrace?: boolean;
+  customerMode?: boolean;
   onRunLookup?: () => void;
 };
 
@@ -34,6 +35,7 @@ const render = ({
   checkStatus,
   error,
   showTrace = false,
+  customerMode = false,
   onRunLookup = () => undefined,
 }: RenderOptions) =>
   newSpecPage({
@@ -53,6 +55,7 @@ const render = ({
         error={error}
         onRunLookup={onRunLookup}
         showTrace={showTrace}
+        customerMode={customerMode}
         traces={{}}
         traceLoading={false}
         onToggleTrace={() => undefined}
@@ -170,8 +173,8 @@ describe('SscCampaigns', () => {
     expect(badge(pending)?.textContent).toContain(sscLocale.pendingCampaign);
     expect(noticeText(pending)).toBe(sscLocale.recallExists);
     expect(rows(pending)).toHaveLength(0);
-    // Answered: nothing left below the strip.
-    expect(bodyOpen(pending)).toBe(false);
+    // Answered: the body shows the answer's picture, never a list.
+    expect(bodyEl(pending)?.getAttribute('data-body')).toBe('answer');
 
     const clear = await render({ authorized: false, checkStatus: 'noRecall' });
     expect(verdictOf(clear)).toBe('positive');
@@ -184,12 +187,14 @@ describe('SscCampaigns', () => {
     expect(noticeText(unknown)).toBe(sscLocale.noApplicableVehicleFound);
   });
 
-  it('keeps the widget on screen while the answer shuts the body over it', async () => {
+  it('keeps the widget on screen while the answer fades in over it', async () => {
     const page = await render({ authorized: false, checkStatus: 'noRecall', retainedBody: 'check' });
 
-    expect(bodyOpen(page)).toBe(false);
-    expect(bodyEl(page)?.getAttribute('data-body')).toBe('check');
+    expect(bodyOpen(page)).toBe(true);
+    expect(bodyEl(page)?.getAttribute('data-body')).toBe('answer');
     expect(page.body.querySelector('.ssc-check .widget-stand-in')).not.toBeNull();
+    expect(page.body.querySelector('.ssc-check')?.getAttribute('data-active')).toBe('false');
+    expect(page.body.querySelector('.ssc-answer .ssc-art.is-positive')).not.toBeNull();
   });
 
   it('says which check is missing when the host configured no manufacturer check', async () => {
@@ -208,7 +213,7 @@ describe('SscCampaigns', () => {
     expect(leadOf(page)).toBe('notice');
     expect(noticeText(page)).toBe(sscLocale.noCampaigns);
     expect(rows(page)).toHaveLength(0);
-    expect(bodyOpen(page)).toBe(false);
+    expect(bodyEl(page)?.getAttribute('data-body')).toBe('clear');
     expect(page.body.textContent).not.toContain(sscLocale.unauthorizedCheck);
   });
 
@@ -230,6 +235,22 @@ describe('SscCampaigns', () => {
     expect(page.body.querySelector('.ssc-trace .trace-head-code')?.textContent).toBe(authorizedVehicle.ssc?.[0]?.sscCode);
     expect(noticeText(page)).toBe('');
     expect(page.body.textContent).not.toContain(sscLocale.unauthorizedCheck);
+  });
+
+  it('shows a customer the open campaigns only, and none of the workshop’s columns', async () => {
+    const campaigns = authorizedVehicle.ssc ?? [];
+    const page = await render({ authorized: true, campaigns, customerMode: true });
+
+    expect(rows(page)).toHaveLength(1);
+    expect(rows(page)[0].querySelector('.ssc-code')?.textContent).toBe(campaigns.find(item => !item.repaired)?.sscCode);
+    expect(badge(page)?.textContent).toBe(sscLocale.pendingCampaign);
+    expect(page.body.querySelector('.ssc-labors, .ssc-parts')).toBeNull();
+
+    const repaired = await render({ authorized: true, campaigns: campaigns.filter(item => item.repaired), customerMode: true });
+
+    expect(rows(repaired)).toHaveLength(0);
+    expect(verdictOf(repaired)).toBe('positive');
+    expect(noticeText(repaired)).toBe(sscLocale.noRecall);
   });
 
   it('tells the reader the check was skipped for this vehicle, and offers to run it', async () => {
@@ -304,13 +325,13 @@ describe('SscCampaigns', () => {
       expect(panelBody(unauthorized)).toBe('check');
       expect(panelLead(unauthorized, false)).toBe('notice');
       expect(panelBody(state({ authorized: false, checkAvailable: false }))).toBe('none');
-      expect(panelBody(state({ authorized: false, checkStatus: 'recallExists' }))).toBe('none');
+      expect(panelBody(state({ authorized: false, checkStatus: 'recallExists' }))).toBe('answer');
 
       const skipped = state({ vehicleLoaded: false, skipped: true });
       expect(panelBody(skipped)).toBe('run');
       expect(panelLead(skipped, false)).toBe('notice');
 
-      expect(panelBody(state({ authorized: true, campaigns: [] }))).toBe('none');
+      expect(panelBody(state({ authorized: true, campaigns: [] }))).toBe('clear');
       expect(panelLead(state({ authorized: true, campaigns: [] }), false)).toBe('notice');
     });
 

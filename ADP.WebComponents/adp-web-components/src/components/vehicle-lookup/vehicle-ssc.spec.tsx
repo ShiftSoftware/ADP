@@ -154,14 +154,42 @@ describe('vehicle-ssc', () => {
     expect(shadow(page).querySelector('.ssc-checking-slot')?.getAttribute('data-open')).toBe('false');
     expect(leadOf(page)).toBe('notice');
     expect(MANUFACTURER_ANSWERS).toContain(noticeText(page));
-    // The body shuts over the widget — it leaves with the body rather than vanishing — and no list ever appears.
-    expect(bodyOpen(page)).toBe(false);
+    // The answer's picture fades in over the widget — the widget fades rather than vanishing — and no list ever appears.
+    expect(bodyOpen(page)).toBe(true);
     expect(shadow(page).querySelector('.ssc-check .dev-recaptcha')).not.toBeNull();
+    expect(shadow(page).querySelector('.ssc-check')?.getAttribute('data-active')).toBe('false');
     expect(rows(page)).toHaveLength(0);
     expect(['positive', 'negative', 'neutral']).toContain(verdictOf(page));
     // The distributor's own wording stays reserved for its own records.
     expect(shadow(page).textContent).not.toContain(sscLocale.noCampaigns);
   }, 15000);
+
+  it('ends the spinner and offers the check again when the manufacturer check fails', async () => {
+    const page = await newSpecPage({
+      components: [VehicleSsc],
+      html: '<vehicle-ssc mock-recaptcha="true" disable-vin-validation="true" unauthorized-ssc-lookup-base-url="https://check.invalid/"></vehicle-ssc>',
+    });
+
+    const localeFetch = (global as any).fetch;
+    (global as any).fetch = (url: string, init?: RequestInit) =>
+      String(url).startsWith('https://check.invalid/') ? Promise.resolve({ ok: false, status: 500, json: () => Promise.reject(new SyntaxError()) }) : localeFetch(url, init);
+
+    try {
+      await (page.rootInstance as VehicleSsc).fetchVin({ ...vehicleLookupMocks[UNKNOWN_VIN], sscLogId: 'log-1' } as any);
+      await page.waitForChanges();
+
+      (shadow(page).querySelector('.dev-recaptcha') as HTMLElement).click();
+      await wait(50);
+      await page.waitForChanges();
+
+      expect(phaseOf(page)).toBe('settled');
+      expect(shadow(page).querySelector('.ssc-checking-slot')?.getAttribute('data-open')).toBe('false');
+      expect(noticeText(page)).toBe(sscLocale.unauthorizedCheck);
+      expect(shadow(page).querySelector('.dev-recaptcha-checkbox.checked')).toBeNull();
+    } finally {
+      (global as any).fetch = localeFetch;
+    }
+  });
 
   it('resets the check on the next lookup', async () => {
     const page = await newPage();
@@ -194,7 +222,7 @@ describe('vehicle-ssc', () => {
     expect(leadOf(page)).toBe('notice');
     expect(noticeText(page)).toBe(sscLocale.noCampaigns);
     expect(rows(page)).toHaveLength(0);
-    expect(bodyOpen(page)).toBe(false);
+    expect(shadow(page).querySelector('.ssc-art.is-positive')).not.toBeNull();
     expect(shadow(page).querySelector('.ssc-check')).toBeNull();
   });
 
@@ -384,7 +412,8 @@ describe('vehicle-ssc with Google’s widget', () => {
     const computed = (global as any).getComputedStyle;
     computedStyle = jest.spyOn(global as any, 'getComputedStyle').mockImplementation((el: Element) => {
       const style = computed(el);
-      const faded = el.classList?.contains('ssc-body') && el.getAttribute('data-open') === 'false';
+      const faded =
+        (el.classList?.contains('ssc-body') && el.getAttribute('data-open') === 'false') || (el.classList?.contains('layer') && el.getAttribute('data-active') === 'false');
       return new Proxy(style, { get: (target, key) => (key === 'opacity' ? (faded ? '0' : '1') : Reflect.get(target, key)) });
     });
   });
@@ -430,11 +459,11 @@ describe('vehicle-ssc with Google’s widget', () => {
     expect(portalOf().style.opacity).toBe('1');
     expect(portalOf().style.pointerEvents).toBe('auto');
 
-    // Passed: the answer replaces the prompt, the body shuts, and the widget fades with it before it is taken down.
+    // Passed: the answer replaces the prompt, its picture fades in, and the widget fades out before it is taken down.
     grecaptcha.getResponse.mockReturnValue('a-token');
     await settle(page, 1500, () => noticeText(page) === sscLocale.noRecall);
     expect(noticeText(page)).toBe(sscLocale.noRecall);
-    expect(bodyOpen(page)).toBe(false);
+    expect(bodyOpen(page)).toBe(true);
 
     await settle(page, 600);
     expect(portalOf().style.display).toBe('none');

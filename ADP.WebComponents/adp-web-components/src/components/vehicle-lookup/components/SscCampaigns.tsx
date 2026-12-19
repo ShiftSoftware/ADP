@@ -8,6 +8,8 @@ import { SscRepairTraceLaborLineDTO } from '~types/generated/vehicle-lookup/ssc-
 import { SscRepairTraceWarrantyClaimDTO } from '~types/generated/vehicle-lookup/ssc-repair-trace-warranty-claim-dto';
 
 import { LookupHeadWait, VerdictState } from '~features/vehicle-info-layout';
+import { CarFrontIcon } from '~assets/car-front-icon';
+import { SearchIcon } from '~assets/search-icon';
 
 import { BADGE_GLYPHS } from './glyphs';
 
@@ -22,7 +24,7 @@ export type ManufacturerCheckStatus = 'noRecall' | 'recallExists' | 'noApplicabl
 export const sscTraceKey = (item: SscDTO | undefined, index: number) => `${item?.sscCode ?? ''}#${index}`;
 
 /** What the card's body — everything below the lead strip — holds. */
-export type BodyKind = 'rows' | 'check' | 'run' | 'none';
+export type BodyKind = 'rows' | 'clear' | 'check' | 'answer' | 'error' | 'run' | 'none';
 
 /** What the lead strip — the band between the card's header and its body — shows. */
 export type LeadKind = 'columns' | 'notice';
@@ -66,6 +68,8 @@ export type PanelState = {
   checkStatus?: ManufacturerCheckStatus | null;
   /** The lookup failed: the translated message, carried by the pill in the negative tone. */
   error?: string;
+  /** For the vehicle's owner: open campaigns only, without labor codes and parts. */
+  customerMode?: boolean;
 };
 
 type Props = PanelState & {
@@ -89,7 +93,7 @@ type Props = PanelState & {
 
 const same = (a?: string, b?: string) => (a || '').trim().toUpperCase() === (b || '').trim().toUpperCase();
 
-const campaignsOf = (campaigns?: SscDTO[]) => (campaigns || []).filter(Boolean);
+const campaignsOf = (campaigns?: SscDTO[], customerMode?: boolean) => (campaigns || []).filter(item => item && !(customerMode && item.repaired));
 
 /**
  * The row whose evidence drawer is open: the wanted trace once there is something to show — the
@@ -142,7 +146,7 @@ export const openDrawerKey = ({
  * Two sessions independently built a green "no campaign" out of an empty list before this was
  * written down; `SscCampaigns.spec.tsx` now fails if it happens again.
  */
-export const panelVerdict = ({ locale, vehicleLoaded, authorized, campaigns, checkStatus, skipped, error }: PanelState): PanelVerdict => {
+export const panelVerdict = ({ locale, vehicleLoaded, authorized, campaigns, checkStatus, skipped, error, customerMode }: PanelState): PanelVerdict => {
   if (error) return { state: 'negative', text: error };
   if (!vehicleLoaded) return skipped ? { state: 'attention', text: locale.skipped } : { state: 'idle', text: '' };
 
@@ -159,19 +163,21 @@ export const panelVerdict = ({ locale, vehicleLoaded, authorized, campaigns, che
     }
   }
 
-  const items = campaignsOf(campaigns);
+  const items = campaignsOf(campaigns, customerMode);
   const openCount = items.filter(item => !item.repaired).length;
 
   if (items.length === 0) return { state: 'positive', text: locale.noPendingCampaign };
+  if (customerMode) return { state: 'negative', text: locale.pendingCampaign };
 
   return { state: openCount > 0 ? 'negative' : 'positive', text: `${openCount} ${locale.open} · ${items.length - openCount} ${locale.repaired}` };
 };
 
 /** What belongs below the lead strip for this state; `none` shuts the body. */
-export const panelBody = ({ vehicleLoaded, authorized, campaigns, checkAvailable, checkStatus, skipped }: PanelState): BodyKind => {
+export const panelBody = ({ vehicleLoaded, authorized, campaigns, checkAvailable, checkStatus, skipped, customerMode, error }: PanelState): BodyKind => {
+  if (error) return 'error';
   if (!vehicleLoaded) return skipped ? 'run' : 'none';
-  if (authorized === false) return checkAvailable && !checkStatus ? 'check' : 'none';
-  return campaignsOf(campaigns).length > 0 ? 'rows' : 'none';
+  if (authorized === false) return checkStatus ? 'answer' : checkAvailable ? 'check' : 'none';
+  return campaignsOf(campaigns, customerMode).length > 0 ? 'rows' : 'clear';
 };
 
 /**
@@ -190,7 +196,17 @@ export const panelLead = (state: PanelState, busy: boolean): LeadKind => {
 };
 
 /** The notice the lead strip carries — null above a list, where the headings speak instead. A failed lookup is the one negative sentence, in the pill's words. */
-const leadNotice = ({ locale, vehicleLoaded, authorized, campaigns, skipped, checkAvailable, checkStatus, error }: PanelState): { tone: Tone; text: string } | null => {
+const leadNotice = ({
+  locale,
+  vehicleLoaded,
+  authorized,
+  campaigns,
+  skipped,
+  checkAvailable,
+  checkStatus,
+  error,
+  customerMode,
+}: PanelState): { tone: Tone; text: string } | null => {
   if (error) return { tone: 'negative', text: error };
   if (!vehicleLoaded) return skipped ? { tone: 'attention', text: locale.skippedNotice } : null;
 
@@ -207,10 +223,13 @@ const leadNotice = ({ locale, vehicleLoaded, authorized, campaigns, skipped, che
     }
   }
 
-  if (campaignsOf(campaigns).length === 0) return { tone: 'positive', text: locale.noCampaigns };
+  // A hidden repaired campaign did affect the vehicle, so a customer is only told that none is pending.
+  if (campaignsOf(campaigns, customerMode).length === 0) return { tone: 'positive', text: customerMode ? locale.noRecall : locale.noCampaigns };
 
   return null;
 };
+
+const ANSWER_TONE: Record<ManufacturerCheckStatus, Tone> = { recallExists: 'negative', noRecall: 'positive', noApplicableVehicleFound: 'neutral' };
 
 const Glyph = ({ kind, className }: { kind: keyof typeof BADGE_GLYPHS; className: string }) => (
   <svg class={className} viewBox="0 0 512 512" aria-hidden="true" focusable="false">
@@ -283,6 +302,21 @@ const PartChip = ({ partNumber, isAvailable, locale }: { partNumber: string; isA
   if (isAvailable === false) return <Chip tone="negative" icon="negative" text={partNumber} title={locale.partUnavailable} />;
   return <Chip tone="neutral" text={partNumber} title={locale.partNotChecked} />;
 };
+
+/**
+ * An outcome without a list gets a picture: the car on a halo, with the verdict's glyph as its badge. A
+ * failed lookup is about the search, not the vehicle, so it gets the magnifier instead of a car.
+ */
+const LookupArt = ({ tone, failed = false }: { tone: Tone; failed?: boolean }) => (
+  <div class={`ssc-art is-${tone}`} aria-hidden="true">
+    <span class="ssc-art-halo">
+      {failed ? <SearchIcon class="ssc-art-icon" /> : <CarFrontIcon class="ssc-art-icon" />}
+      <span class="ssc-art-badge">
+        <Glyph kind={failed ? 'alert' : TONE_GLYPH[tone]} className="ssc-art-badge-icon" />
+      </span>
+    </span>
+  </div>
+);
 
 /** A region the card gains and loses. The grid track animates so it slides rather than pops (lookup-motion.css). */
 const Collapsible: FunctionalComponent<{ open: boolean; className?: string }> = ({ open, className }, children) => (
@@ -513,10 +547,9 @@ const SscTrace: FunctionalComponent<{ locale: SscLocale; item: SscDTO; trace?: S
  *    panel has to say in a sentence when there is no list — not in the records, the manufacturer's
  *    answer, no campaign affects this vehicle, the check was skipped, the lookup failed). The two
  *    are layers of one cell and cross-fade; the strip never changes height.
- *  - the body: a region that slides open and shut. Open it holds the campaign rows, the
- *    manufacturer-check widget, or the "run the check" action; it shuts while a lookup is in
- *    flight — with the outgoing content still inside it, so that content leaves with it — and opens
- *    again on the new content once the lookup has settled.
+ *  - the body: a region that slides open and shut. Open it holds the campaign rows, the car for an
+ *    outcome without a list, the manufacturer-check widget, or the "run the check" action; it shuts while a lookup is in flight — with the outgoing content still inside it, so
+ *    that content leaves with it — and opens again on the new content once the lookup has settled.
  *
  * What the panel may assert is decided by `panelVerdict` — see the invariant there. The rows are
  * a CSS grid with subgrid so the headings in the lead strip and the cells in the body share one
@@ -524,7 +557,7 @@ const SscTrace: FunctionalComponent<{ locale: SscLocale; item: SscDTO; trace?: S
  * Below the container breakpoint each row becomes a labelled card and the strip a single label.
  */
 export const SscCampaigns: FunctionalComponent<Props> = (props, children) => {
-  const { locale, loading, checking, retainedBody, onRunLookup, showTrace, openTraceKey, traces, traceError, onToggleTrace } = props;
+  const { locale, loading, checking, retainedBody, onRunLookup, showTrace, openTraceKey, traces, traceError, onToggleTrace, customerMode } = props;
 
   const verdict = panelVerdict(props);
   const body = panelBody(props);
@@ -539,7 +572,7 @@ export const SscCampaigns: FunctionalComponent<Props> = (props, children) => {
   // The table exists only while its rows are open: the grid, the heading row and its cells carry roles then and not before.
   const roles = shown === 'rows' && bodyOpen;
 
-  const items = props.vehicleLoaded && props.authorized !== false ? campaignsOf(props.campaigns) : [];
+  const items = props.vehicleLoaded && props.authorized !== false ? campaignsOf(props.campaigns, customerMode) : [];
   const openDrawer = openDrawerKey(props);
 
   return (
@@ -554,7 +587,7 @@ export const SscCampaigns: FunctionalComponent<Props> = (props, children) => {
 
       {/* lookup-slide: the region under the head that travels on a composite's tab switch, clipped so it passes under the head, never over it. */}
       <div class="lookup-slide-clip">
-        <div class={{ 'ssc-grid': true, 'lookup-slide': true, 'has-trace': showTrace }} role={roles ? 'table' : null}>
+        <div class={{ 'ssc-grid': true, 'lookup-slide': true, 'has-trace': showTrace, 'is-customer': customerMode }} role={roles ? 'table' : null}>
           <div class="ssc-lead layer-stack" data-lead={lead}>
             <div
               class={{ 'layer': true, 'ssc-lead-notice': true, [`is-${notice?.tone ?? 'none'}`]: !!notice }}
@@ -588,12 +621,16 @@ export const SscCampaigns: FunctionalComponent<Props> = (props, children) => {
               <span class="ssc-cell ssc-status" role={roles ? 'columnheader' : null}>
                 {locale.status}
               </span>
-              <span class="ssc-cell ssc-labors" role={roles ? 'columnheader' : null}>
-                {locale.laborCodes}
-              </span>
-              <span class="ssc-cell ssc-parts" role={roles ? 'columnheader' : null}>
-                {locale.parts}
-              </span>
+              {!customerMode && (
+                <span class="ssc-cell ssc-labors" role={roles ? 'columnheader' : null}>
+                  {locale.laborCodes}
+                </span>
+              )}
+              {!customerMode && (
+                <span class="ssc-cell ssc-parts" role={roles ? 'columnheader' : null}>
+                  {locale.parts}
+                </span>
+              )}
               {showTrace && (
                 <span class="ssc-cell ssc-trace-cell" role={roles ? 'columnheader' : null}>
                   <span class="sr-only">{locale.viewTrace}</span>
@@ -630,20 +667,24 @@ export const SscCampaigns: FunctionalComponent<Props> = (props, children) => {
                         <div class="ssc-cell ssc-status" role="cell" data-label={locale.status}>
                           <RepairStatus item={item} locale={locale} />
                         </div>
-                        <div class="ssc-cell ssc-labors" role="cell" data-label={locale.laborCodes}>
-                          <div class="ssc-chips">
-                            {(item.labors || []).length ? (item.labors || []).map(labor => <Chip tone="accent" text={labor?.laborCode} />) : <span class="ssc-none">—</span>}
+                        {!customerMode && (
+                          <div class="ssc-cell ssc-labors" role="cell" data-label={locale.laborCodes}>
+                            <div class="ssc-chips">
+                              {(item.labors || []).length ? (item.labors || []).map(labor => <Chip tone="accent" text={labor?.laborCode} />) : <span class="ssc-none">—</span>}
+                            </div>
                           </div>
-                        </div>
-                        <div class="ssc-cell ssc-parts" role="cell" data-label={locale.parts}>
-                          <div class="ssc-chips">
-                            {(item.parts || []).length ? (
-                              (item.parts || []).map(part => <PartChip partNumber={part?.partNumber} isAvailable={part?.isAvailable} locale={locale} />)
-                            ) : (
-                              <span class="ssc-none">—</span>
-                            )}
+                        )}
+                        {!customerMode && (
+                          <div class="ssc-cell ssc-parts" role="cell" data-label={locale.parts}>
+                            <div class="ssc-chips">
+                              {(item.parts || []).length ? (
+                                (item.parts || []).map(part => <PartChip partNumber={part?.partNumber} isAvailable={part?.isAvailable} locale={locale} />)
+                              ) : (
+                                <span class="ssc-none">—</span>
+                              )}
+                            </div>
                           </div>
-                        </div>
+                        )}
                         {showTrace && (
                           <div class="ssc-cell ssc-trace-cell" role="cell">
                             <button
@@ -677,15 +718,25 @@ export const SscCampaigns: FunctionalComponent<Props> = (props, children) => {
                 </div>
               )}
 
-              {shown === 'check' && (
-                <div class="ssc-check" data-checking={checking ? 'true' : 'false'}>
-                  {children}
-                  <Collapsible open={checking} className="ssc-checking-slot">
-                    <div class="ssc-checking" role="status">
-                      <span class="ssc-spinner" aria-hidden="true" />
-                      <span>{locale.checkingTMC}</span>
-                    </div>
-                  </Collapsible>
+              {shown === 'clear' && <LookupArt tone="positive" />}
+
+              {shown === 'error' && <LookupArt tone="negative" failed />}
+
+              {/* The answer cross-fades in over the widget in the open body, so neither pops. */}
+              {(shown === 'check' || shown === 'answer') && (
+                <div class="ssc-check-stack layer-stack">
+                  <div class="layer ssc-check" data-active={shown === 'check' ? 'true' : 'false'} data-checking={checking ? 'true' : 'false'}>
+                    {children}
+                    <Collapsible open={checking} className="ssc-checking-slot">
+                      <div class="ssc-checking" role="status">
+                        <span class="ssc-spinner" aria-hidden="true" />
+                        <span>{locale.checkingTMC}</span>
+                      </div>
+                    </Collapsible>
+                  </div>
+                  <div class="layer ssc-answer" data-active={shown === 'answer' ? 'true' : 'false'}>
+                    {props.checkStatus && <LookupArt tone={ANSWER_TONE[props.checkStatus]} />}
+                  </div>
                 </div>
               )}
 
