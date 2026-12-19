@@ -9,6 +9,7 @@ import { SscRepairTraceWarrantyClaimDTO } from '~types/generated/vehicle-lookup/
 
 import { LookupHeadWait, VerdictState } from '~features/vehicle-info-layout';
 import { CarFrontIcon } from '~assets/car-front-icon';
+import { SearchIcon } from '~assets/search-icon';
 
 import { BADGE_GLYPHS } from './glyphs';
 
@@ -23,7 +24,7 @@ export type ManufacturerCheckStatus = 'noRecall' | 'recallExists' | 'noApplicabl
 export const sscTraceKey = (item: SscDTO | undefined, index: number) => `${item?.sscCode ?? ''}#${index}`;
 
 /** What the card's body — everything below the lead strip — holds. */
-export type BodyKind = 'rows' | 'clear' | 'check' | 'answer' | 'run' | 'none';
+export type BodyKind = 'rows' | 'clear' | 'check' | 'answer' | 'error' | 'run' | 'none';
 
 /** What the lead strip — the band between the card's header and its body — shows. */
 export type LeadKind = 'columns' | 'notice';
@@ -172,7 +173,8 @@ export const panelVerdict = ({ locale, vehicleLoaded, authorized, campaigns, che
 };
 
 /** What belongs below the lead strip for this state; `none` shuts the body. */
-export const panelBody = ({ vehicleLoaded, authorized, campaigns, checkAvailable, checkStatus, skipped, customerMode }: PanelState): BodyKind => {
+export const panelBody = ({ vehicleLoaded, authorized, campaigns, checkAvailable, checkStatus, skipped, customerMode, error }: PanelState): BodyKind => {
+  if (error) return 'error';
   if (!vehicleLoaded) return skipped ? 'run' : 'none';
   if (authorized === false) return checkStatus ? 'answer' : checkAvailable ? 'check' : 'none';
   return campaignsOf(campaigns, customerMode).length > 0 ? 'rows' : 'clear';
@@ -301,13 +303,16 @@ const PartChip = ({ partNumber, isAvailable, locale }: { partNumber: string; isA
   return <Chip tone="neutral" text={partNumber} title={locale.partNotChecked} />;
 };
 
-/** An outcome without a list gets a picture: the car on a halo, with the verdict's glyph as its badge. */
-const CarArt = ({ tone }: { tone: Tone }) => (
+/**
+ * An outcome without a list gets a picture: the car on a halo, with the verdict's glyph as its badge. A
+ * failed lookup is about the search, not the vehicle, so it gets the magnifier instead of a car.
+ */
+const LookupArt = ({ tone, failed = false }: { tone: Tone; failed?: boolean }) => (
   <div class={`ssc-art is-${tone}`} aria-hidden="true">
     <span class="ssc-art-halo">
-      <CarFrontIcon class="ssc-art-car" />
+      {failed ? <SearchIcon class="ssc-art-icon" /> : <CarFrontIcon class="ssc-art-icon" />}
       <span class="ssc-art-badge">
-        <Glyph kind={TONE_GLYPH[tone]} className="ssc-art-badge-icon" />
+        <Glyph kind={failed ? 'alert' : TONE_GLYPH[tone]} className="ssc-art-badge-icon" />
       </span>
     </span>
   </div>
@@ -713,7 +718,9 @@ export const SscCampaigns: FunctionalComponent<Props> = (props, children) => {
                 </div>
               )}
 
-              {shown === 'clear' && <CarArt tone="positive" />}
+              {shown === 'clear' && <LookupArt tone="positive" />}
+
+              {shown === 'error' && <LookupArt tone="negative" failed />}
 
               {/* The answer cross-fades in over the widget in the open body, so neither pops. */}
               {(shown === 'check' || shown === 'answer') && (
@@ -728,7 +735,7 @@ export const SscCampaigns: FunctionalComponent<Props> = (props, children) => {
                     </Collapsible>
                   </div>
                   <div class="layer ssc-answer" data-active={shown === 'answer' ? 'true' : 'false'}>
-                    {props.checkStatus && <CarArt tone={ANSWER_TONE[props.checkStatus]} />}
+                    {props.checkStatus && <LookupArt tone={ANSWER_TONE[props.checkStatus]} />}
                   </div>
                 </div>
               )}
