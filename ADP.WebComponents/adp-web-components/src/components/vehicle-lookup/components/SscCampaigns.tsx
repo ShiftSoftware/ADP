@@ -9,7 +9,6 @@ import { SscRepairTraceWarrantyClaimDTO } from '~types/generated/vehicle-lookup/
 
 import { LookupHeadWait, VerdictState } from '~features/vehicle-info-layout';
 import { CarFrontIcon } from '~assets/car-front-icon';
-import { CheckIcon } from '~assets/check-icon';
 
 import { BADGE_GLYPHS } from './glyphs';
 
@@ -24,7 +23,7 @@ export type ManufacturerCheckStatus = 'noRecall' | 'recallExists' | 'noApplicabl
 export const sscTraceKey = (item: SscDTO | undefined, index: number) => `${item?.sscCode ?? ''}#${index}`;
 
 /** What the card's body — everything below the lead strip — holds. */
-export type BodyKind = 'rows' | 'clear' | 'check' | 'run' | 'none';
+export type BodyKind = 'rows' | 'clear' | 'check' | 'answer' | 'run' | 'none';
 
 /** What the lead strip — the band between the card's header and its body — shows. */
 export type LeadKind = 'columns' | 'notice';
@@ -175,7 +174,7 @@ export const panelVerdict = ({ locale, vehicleLoaded, authorized, campaigns, che
 /** What belongs below the lead strip for this state; `none` shuts the body. */
 export const panelBody = ({ vehicleLoaded, authorized, campaigns, checkAvailable, checkStatus, skipped, customerMode }: PanelState): BodyKind => {
   if (!vehicleLoaded) return skipped ? 'run' : 'none';
-  if (authorized === false) return checkAvailable && !checkStatus ? 'check' : 'none';
+  if (authorized === false) return checkStatus ? 'answer' : checkAvailable ? 'check' : 'none';
   return campaignsOf(campaigns, customerMode).length > 0 ? 'rows' : 'clear';
 };
 
@@ -227,6 +226,8 @@ const leadNotice = ({
 
   return null;
 };
+
+const ANSWER_TONE: Record<ManufacturerCheckStatus, Tone> = { recallExists: 'negative', noRecall: 'positive', noApplicableVehicleFound: 'neutral' };
 
 const Glyph = ({ kind, className }: { kind: keyof typeof BADGE_GLYPHS; className: string }) => (
   <svg class={className} viewBox="0 0 512 512" aria-hidden="true" focusable="false">
@@ -299,6 +300,18 @@ const PartChip = ({ partNumber, isAvailable, locale }: { partNumber: string; isA
   if (isAvailable === false) return <Chip tone="negative" icon="negative" text={partNumber} title={locale.partUnavailable} />;
   return <Chip tone="neutral" text={partNumber} title={locale.partNotChecked} />;
 };
+
+/** An outcome without a list gets a picture: the car on a halo, with the verdict's glyph as its badge. */
+const CarArt = ({ tone }: { tone: Tone }) => (
+  <div class={`ssc-art is-${tone}`} aria-hidden="true">
+    <span class="ssc-art-halo">
+      <CarFrontIcon class="ssc-art-car" />
+      <span class="ssc-art-badge">
+        <Glyph kind={TONE_GLYPH[tone]} className="ssc-art-badge-icon" />
+      </span>
+    </span>
+  </div>
+);
 
 /** A region the card gains and loses. The grid track animates so it slides rather than pops (lookup-motion.css). */
 const Collapsible: FunctionalComponent<{ open: boolean; className?: string }> = ({ open, className }, children) => (
@@ -529,9 +542,8 @@ const SscTrace: FunctionalComponent<{ locale: SscLocale; item: SscDTO; trace?: S
  *    panel has to say in a sentence when there is no list — not in the records, the manufacturer's
  *    answer, no campaign affects this vehicle, the check was skipped, the lookup failed). The two
  *    are layers of one cell and cross-fade; the strip never changes height.
- *  - the body: a region that slides open and shut. Open it holds the campaign rows, the clear car
- *    for a vehicle with none to list, the manufacturer-check widget, or the "run the check"
- *    action; it shuts while a lookup is in flight — with the outgoing content still inside it, so
+ *  - the body: a region that slides open and shut. Open it holds the campaign rows, the car for an
+ *    outcome without a list, the manufacturer-check widget, or the "run the check" action; it shuts while a lookup is in flight — with the outgoing content still inside it, so
  *    that content leaves with it — and opens again on the new content once the lookup has settled.
  *
  * What the panel may assert is decided by `panelVerdict` — see the invariant there. The rows are
@@ -701,26 +713,23 @@ export const SscCampaigns: FunctionalComponent<Props> = (props, children) => {
                 </div>
               )}
 
-              {shown === 'clear' && (
-                <div class="ssc-clear" aria-hidden="true">
-                  <span class="ssc-clear-badge">
-                    <CarFrontIcon class="ssc-clear-icon" />
-                    <span class="ssc-clear-check">
-                      <CheckIcon class="ssc-clear-check-icon" />
-                    </span>
-                  </span>
-                </div>
-              )}
+              {shown === 'clear' && <CarArt tone="positive" />}
 
-              {shown === 'check' && (
-                <div class="ssc-check" data-checking={checking ? 'true' : 'false'}>
-                  {children}
-                  <Collapsible open={checking} className="ssc-checking-slot">
-                    <div class="ssc-checking" role="status">
-                      <span class="ssc-spinner" aria-hidden="true" />
-                      <span>{locale.checkingTMC}</span>
-                    </div>
-                  </Collapsible>
+              {/* The answer cross-fades in over the widget in the open body, so neither pops. */}
+              {(shown === 'check' || shown === 'answer') && (
+                <div class="ssc-check-stack layer-stack">
+                  <div class="layer ssc-check" data-active={shown === 'check' ? 'true' : 'false'} data-checking={checking ? 'true' : 'false'}>
+                    {children}
+                    <Collapsible open={checking} className="ssc-checking-slot">
+                      <div class="ssc-checking" role="status">
+                        <span class="ssc-spinner" aria-hidden="true" />
+                        <span>{locale.checkingTMC}</span>
+                      </div>
+                    </Collapsible>
+                  </div>
+                  <div class="layer ssc-answer" data-active={shown === 'answer' ? 'true' : 'false'}>
+                    {props.checkStatus && <CarArt tone={ANSWER_TONE[props.checkStatus]} />}
+                  </div>
                 </div>
               )}
 

@@ -173,8 +173,8 @@ describe('SscCampaigns', () => {
     expect(badge(pending)?.textContent).toContain(sscLocale.pendingCampaign);
     expect(noticeText(pending)).toBe(sscLocale.recallExists);
     expect(rows(pending)).toHaveLength(0);
-    // Answered: nothing left below the strip.
-    expect(bodyOpen(pending)).toBe(false);
+    // Answered: the body shows the answer's picture, never a list.
+    expect(bodyEl(pending)?.getAttribute('data-body')).toBe('answer');
 
     const clear = await render({ authorized: false, checkStatus: 'noRecall' });
     expect(verdictOf(clear)).toBe('positive');
@@ -187,12 +187,14 @@ describe('SscCampaigns', () => {
     expect(noticeText(unknown)).toBe(sscLocale.noApplicableVehicleFound);
   });
 
-  it('keeps the widget on screen while the answer shuts the body over it', async () => {
+  it('keeps the widget on screen while the answer fades in over it', async () => {
     const page = await render({ authorized: false, checkStatus: 'noRecall', retainedBody: 'check' });
 
-    expect(bodyOpen(page)).toBe(false);
-    expect(bodyEl(page)?.getAttribute('data-body')).toBe('check');
+    expect(bodyOpen(page)).toBe(true);
+    expect(bodyEl(page)?.getAttribute('data-body')).toBe('answer');
     expect(page.body.querySelector('.ssc-check .widget-stand-in')).not.toBeNull();
+    expect(page.body.querySelector('.ssc-check')?.getAttribute('data-active')).toBe('false');
+    expect(page.body.querySelector('.ssc-answer .ssc-art.is-positive')).not.toBeNull();
   });
 
   it('says which check is missing when the host configured no manufacturer check', async () => {
@@ -323,7 +325,7 @@ describe('SscCampaigns', () => {
       expect(panelBody(unauthorized)).toBe('check');
       expect(panelLead(unauthorized, false)).toBe('notice');
       expect(panelBody(state({ authorized: false, checkAvailable: false }))).toBe('none');
-      expect(panelBody(state({ authorized: false, checkStatus: 'recallExists' }))).toBe('none');
+      expect(panelBody(state({ authorized: false, checkStatus: 'recallExists' }))).toBe('answer');
 
       const skipped = state({ vehicleLoaded: false, skipped: true });
       expect(panelBody(skipped)).toBe('run');
