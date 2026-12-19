@@ -1,6 +1,7 @@
 import { Component, Element, Event, EventEmitter, Host, Method, Prop, State, Watch, forceUpdate, h } from '@stencil/core';
 
 import cn from '~lib/cn';
+import getLanguageFromUrl from '~lib/get-language-from-url';
 import { Grecaptcha } from '~lib/recaptcha';
 import { revealBelow } from '~lib/reveal-below';
 import { createHeightChangeAnnouncer } from '~lib/flexible-parents';
@@ -72,11 +73,13 @@ const isAbort = (error: unknown) => (error as DOMException)?.name === 'AbortErro
 export class VehicleSsc implements MultiLingual, VehicleInfoLayoutInterface, VehicleLookupComponent, BlazorInvokable {
   // #region Localization
 
-  @Prop() language: LanguageKeys = 'en';
+  /** Taken from the page address (/english, /arabic, ?lang=…) when the host sets none, as the forms do. */
+  @Prop({ mutable: true }) language: LanguageKeys;
 
   @State() locale: ComponentLocale<typeof sscSchema> = { sharedLocales: sharedLocalesSchema.getDefault(), ...sscSchema.getDefault() };
 
   async componentWillLoad() {
+    if (!this.language) this.language = getLanguageFromUrl();
     await this.changeLanguage(this.language);
   }
 
