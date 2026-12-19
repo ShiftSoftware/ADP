@@ -211,7 +211,7 @@ describe('SscCampaigns', () => {
     expect(leadOf(page)).toBe('notice');
     expect(noticeText(page)).toBe(sscLocale.noCampaigns);
     expect(rows(page)).toHaveLength(0);
-    expect(bodyOpen(page)).toBe(false);
+    expect(bodyEl(page)?.getAttribute('data-body')).toBe('clear');
     expect(page.body.textContent).not.toContain(sscLocale.unauthorizedCheck);
   });
 
@@ -329,7 +329,7 @@ describe('SscCampaigns', () => {
       expect(panelBody(skipped)).toBe('run');
       expect(panelLead(skipped, false)).toBe('notice');
 
-      expect(panelBody(state({ authorized: true, campaigns: [] }))).toBe('none');
+      expect(panelBody(state({ authorized: true, campaigns: [] }))).toBe('clear');
       expect(panelLead(state({ authorized: true, campaigns: [] }), false)).toBe('notice');
     });
 

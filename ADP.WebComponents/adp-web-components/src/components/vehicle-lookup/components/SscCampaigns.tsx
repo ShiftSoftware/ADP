@@ -8,6 +8,8 @@ import { SscRepairTraceLaborLineDTO } from '~types/generated/vehicle-lookup/ssc-
 import { SscRepairTraceWarrantyClaimDTO } from '~types/generated/vehicle-lookup/ssc-repair-trace-warranty-claim-dto';
 
 import { LookupHeadWait, VerdictState } from '~features/vehicle-info-layout';
+import { CarFrontIcon } from '~assets/car-front-icon';
+import { CheckIcon } from '~assets/check-icon';
 
 import { BADGE_GLYPHS } from './glyphs';
 
@@ -22,7 +24,7 @@ export type ManufacturerCheckStatus = 'noRecall' | 'recallExists' | 'noApplicabl
 export const sscTraceKey = (item: SscDTO | undefined, index: number) => `${item?.sscCode ?? ''}#${index}`;
 
 /** What the card's body — everything below the lead strip — holds. */
-export type BodyKind = 'rows' | 'check' | 'run' | 'none';
+export type BodyKind = 'rows' | 'clear' | 'check' | 'run' | 'none';
 
 /** What the lead strip — the band between the card's header and its body — shows. */
 export type LeadKind = 'columns' | 'notice';
@@ -174,7 +176,7 @@ export const panelVerdict = ({ locale, vehicleLoaded, authorized, campaigns, che
 export const panelBody = ({ vehicleLoaded, authorized, campaigns, checkAvailable, checkStatus, skipped, customerMode }: PanelState): BodyKind => {
   if (!vehicleLoaded) return skipped ? 'run' : 'none';
   if (authorized === false) return checkAvailable && !checkStatus ? 'check' : 'none';
-  return campaignsOf(campaigns, customerMode).length > 0 ? 'rows' : 'none';
+  return campaignsOf(campaigns, customerMode).length > 0 ? 'rows' : 'clear';
 };
 
 /**
@@ -527,10 +529,10 @@ const SscTrace: FunctionalComponent<{ locale: SscLocale; item: SscDTO; trace?: S
  *    panel has to say in a sentence when there is no list — not in the records, the manufacturer's
  *    answer, no campaign affects this vehicle, the check was skipped, the lookup failed). The two
  *    are layers of one cell and cross-fade; the strip never changes height.
- *  - the body: a region that slides open and shut. Open it holds the campaign rows, the
- *    manufacturer-check widget, or the "run the check" action; it shuts while a lookup is in
- *    flight — with the outgoing content still inside it, so that content leaves with it — and opens
- *    again on the new content once the lookup has settled.
+ *  - the body: a region that slides open and shut. Open it holds the campaign rows, the clear car
+ *    for a vehicle with none to list, the manufacturer-check widget, or the "run the check"
+ *    action; it shuts while a lookup is in flight — with the outgoing content still inside it, so
+ *    that content leaves with it — and opens again on the new content once the lookup has settled.
  *
  * What the panel may assert is decided by `panelVerdict` — see the invariant there. The rows are
  * a CSS grid with subgrid so the headings in the lead strip and the cells in the body share one
@@ -696,6 +698,17 @@ export const SscCampaigns: FunctionalComponent<Props> = (props, children) => {
                       ),
                     ];
                   })}
+                </div>
+              )}
+
+              {shown === 'clear' && (
+                <div class="ssc-clear" aria-hidden="true">
+                  <span class="ssc-clear-badge">
+                    <CarFrontIcon class="ssc-clear-icon" />
+                    <span class="ssc-clear-check">
+                      <CheckIcon class="ssc-clear-check-icon" />
+                    </span>
+                  </span>
                 </div>
               )}
 

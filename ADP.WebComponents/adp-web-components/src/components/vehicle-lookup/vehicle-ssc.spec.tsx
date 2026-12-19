@@ -221,7 +221,7 @@ describe('vehicle-ssc', () => {
     expect(leadOf(page)).toBe('notice');
     expect(noticeText(page)).toBe(sscLocale.noCampaigns);
     expect(rows(page)).toHaveLength(0);
-    expect(bodyOpen(page)).toBe(false);
+    expect(shadow(page).querySelector('.ssc-clear')).not.toBeNull();
     expect(shadow(page).querySelector('.ssc-check')).toBeNull();
   });
 
