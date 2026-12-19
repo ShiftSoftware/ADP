@@ -23,6 +23,8 @@ export interface RequestHeadersSource {
   /** Name of a [JSInvokable] method on the Blazor reference that answers with the current headers. */
   blazorRequestHeadersProvider?: string;
   blazorRef?: DotNetObjectReference;
+  /** Headers the component mints itself for every request, such as a reCAPTCHA token. Added last. */
+  perRequestHeaders?: () => Promise<Record<string, string>>;
 }
 
 const hasEntries = (value?: object | null): value is object => !!value && typeof value === 'object' && Object.keys(value).length > 0;
@@ -65,6 +67,8 @@ export const resolveRequestHeaders = async (context: RequestHeadersSource & Reco
   Object.entries(vehicleRequestHeaders).forEach(([componentHeaderKey, headerField]) => {
     if (context[componentHeaderKey]) merged[headerField] = context[componentHeaderKey];
   });
+
+  if (context.perRequestHeaders) Object.assign(merged, await context.perRequestHeaders());
 
   return merged;
 };

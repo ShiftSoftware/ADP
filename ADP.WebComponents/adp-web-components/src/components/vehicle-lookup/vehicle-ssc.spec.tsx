@@ -280,6 +280,34 @@ describe('vehicle-ssc', () => {
    * as `lookup-query-string`. The lookup request carries it; the trace request — a re-read of a lookup
    * that was already logged — must never carry it, or every opened evidence drawer counts as a lookup.
    */
+  it('sends a fresh reCAPTCHA token with each lookup when given a lookup key', async () => {
+    const tokens: string[] = [];
+    const localeFetch = (global as any).fetch;
+    (global as any).fetch = (url: string, init?: RequestInit) => {
+      if (url.includes('locales/')) return localeFetch(url, init);
+      tokens.push((init?.headers as Record<string, string>)?.['Recaptcha-Token']);
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(vehicleLookupMocks[CLEAR_VIN]) });
+    };
+    let issued = 0;
+    (global as any).grecaptcha = { ready: (callback: () => void) => callback(), execute: jest.fn(() => Promise.resolve(`token-${++issued}`)) };
+
+    try {
+      const page = await newSpecPage({
+        components: [VehicleSsc],
+        html: '<vehicle-ssc base-url="https://lookup.example/api/" lookup-recaptcha-key="lookup-key" disable-vin-validation="true"></vehicle-ssc>',
+      });
+
+      await (page.rootInstance as VehicleSsc).fetchVin(CLEAR_VIN);
+      await (page.rootInstance as VehicleSsc).fetchVin(CLEAR_VIN);
+
+      expect(tokens).toEqual(['token-1', 'token-2']);
+      expect((global as any).grecaptcha.execute).toHaveBeenCalledWith('lookup-key', { action: 'submit' });
+    } finally {
+      (global as any).fetch = localeFetch;
+      delete (global as any).grecaptcha;
+    }
+  });
+
   it('sends the lookup-only query string with the lookup and never with the trace', async () => {
     const requested: string[] = [];
     const localeFetch = (global as any).fetch;
