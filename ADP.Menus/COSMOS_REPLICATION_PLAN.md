@@ -1378,7 +1378,7 @@ without the sorts, generated codes would depend on document layout.
 **4. Where the read-side adapter lives.** §14 left this open ("Phase 3 adds the reference, or a separate
 small project"). It went into `ADP.Menus.Generation`, per §2's layout, which required the `ADP.Models`
 reference §2.1 had already sketched. Worth being honest that §2.1 undersold the cost: `ADP.Models` itself
-carries ShiftEntity.Model, FileHelpers, libphonenumber and BouncyCastle, so "dependency-light" is no
+carries ShiftEntity.Model, FileHelpers and libphonenumber, so "dependency-light" is no
 longer quite true of the Generation package. It costs the two real consumers nothing — the export and the
 lookup both already reference `ADP.Models` — and the alternatives were a third package for one file, or
 duplicating the adapter in every Cosmos consumer. The symmetry argument for putting it in the lookup

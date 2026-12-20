@@ -43,7 +43,7 @@
 	  (COSMOS_REPLICATION_PLAN.md §1.2/§2.1). One-way: ADP.Models knows nothing about menus.
 
 	  Note this is not quite as free as §2.1 assumed — ADP.Models itself carries ShiftEntity.Model,
-	  FileHelpers, libphonenumber and BouncyCastle. It costs the two real consumers nothing (the DMS
+	  FileHelpers and libphonenumber. It costs the two real consumers nothing (the DMS
 	  export and the vehicle lookup both already reference ADP.Models), but a consumer that wanted ONLY
 	  the pure generator now pulls that chain too. Accepted deliberately: the alternative is a third
 	  package for one file, or duplicating the adapter in every Cosmos consumer.
