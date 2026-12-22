@@ -213,19 +213,47 @@ export const getMarketingValues = (structure?: FormHookInterface<any>['structure
   return marketingValues;
 };
 
-export const pushAnalyticsEvent = (context: FormHookInterface<any>, formValues: Record<string, any>) => {
-  const holder = context.structure?.data?.pushAnalyticsEventTo as string | undefined;
-  const event = context.structure?.data?.analyticsEvent as Record<string, any> | undefined;
-  if (!holder || !event?.event) return;
+const fieldLabel = (context: FormHookInterface<any>, formValues: Record<string, any>, field: string) => {
+  const value = formValues[field];
+  return context[`${field}List`]?.find(option => `${option.value}` === `${value}`)?.label ?? value;
+};
 
-  const fields = Object.entries((context.structure?.data?.analyticsFields || {}) as Record<string, string>).map(([key, field]) => {
-    const value = formValues[field];
-    const label = context[`${field}List`]?.find(option => `${option.value}` === `${value}`)?.label;
-    return [key, label ?? value];
+const fillPlaceholders = (value: any, context: FormHookInterface<any>, formValues: Record<string, any>) => {
+  if (Array.isArray(value)) return value.map(item => fillPlaceholders(item, context, formValues));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, fillPlaceholders(item, context, formValues)]));
+  if (typeof value !== 'string') return value;
+
+  return value.replace(/\{(\w+)\}/g, (match, key) => {
+    if (key === 'language') return context.localeLanguage || 'en';
+    return key in formValues ? `${fieldLabel(context, formValues, key) ?? ''}` : match;
   });
+};
 
-  window[holder] = window[holder] || [];
-  window[holder].push({ ...event, form_language: context.localeLanguage || 'en', ...Object.fromEntries(fields) });
+export const pushAnalyticsEvent = (context: FormHookInterface<any>, formValues: Record<string, any>) => {
+  const data = context.structure?.data;
+  const calls: { function: string; args?: any[] }[] = [...(data?.analyticsCalls || [])];
+
+  if (data?.pushAnalyticsEventTo && data?.analyticsEvent?.event) {
+    const fields = Object.entries((data.analyticsFields || {}) as Record<string, string>).map(([key, field]) => [key, fieldLabel(context, formValues, field)]);
+    const holder = data.pushAnalyticsEventTo as string;
+    if (!window[holder]) (window as any)[holder] = [];
+    calls.unshift({
+      function: `${holder}.push`,
+      args: [{ ...data.analyticsEvent, form_language: context.localeLanguage || 'en', ...Object.fromEntries(fields) }],
+    });
+  }
+
+  calls.forEach(call => {
+    // Tracking must never turn a saved submit into an error.
+    try {
+      const path = `${call.function || ''}`.split('.');
+      const owner = path.slice(0, -1).reduce((target, key) => target?.[key], window as any);
+      const fn = owner?.[path[path.length - 1]];
+      if (typeof fn === 'function') fn.apply(owner, fillPlaceholders(call.args || [], context, formValues));
+    } catch (error) {
+      console.error(error);
+    }
+  });
 };
 
 export const onFormSubmit = async <T>({ context, formValues, middleware, afterSuccess }: OnFormSubmit<T>) => {

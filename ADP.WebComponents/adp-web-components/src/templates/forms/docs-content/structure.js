@@ -271,7 +271,7 @@ export const dataKeys = [
     key: 'pushAnalyticsEventTo',
     type: 'string',
     summary:
-      'Names a window array, usually `dataLayer`. After the server confirms a submit, one object is pushed to it: the `analyticsEvent` keys, then `form_language` (the form language), then the `analyticsFields` values. Tag Manager tags can fire on its `event`, which a success message inside the shadow DOM cannot do. `vehicle-quotation-form` has its own submit and always pushes `get_a_quote` with lead details when this key is set.',
+      'Names a window array, usually `dataLayer` for Tag Manager. After the server confirms a submit, one object is pushed to it: the `analyticsEvent` keys, then `form_language` (the form language), then the `analyticsFields` values. A missing array is created. `vehicle-quotation-form` has its own submit and always pushes `get_a_quote` with lead details when this key is set.',
     example: `{
   "data": {
     "requestUrl": "https://example.invalid/api/bookings",
@@ -301,6 +301,23 @@ export const dataKeys = [
     example: `{ "data": { "pushAnalyticsEventTo": "dataLayer", "analyticsEvent": { "event": "book_a_service" }, "analyticsFields": { "vehicle_model": "vehicle" } } }`,
     absent: 'Only the `analyticsEvent` keys and `form_language` are pushed.',
     seeAlso: ['pushAnalyticsEventTo', 'analyticsEvent'],
+  },
+
+  {
+    key: 'analyticsCalls',
+    type: '{ function: string; args?: any[] }[]',
+    summary:
+      'Functions to call after the server confirms a submit, for trackers that are not a Tag Manager data layer. `function` is a path on `window` (`gtag`, `fbq`, `ttq.track`, `dataLayer.push`), called on its parent object with `args`. Inside `args`, `{language}` becomes the form language and `{<field name>}` the field value (the option label for a select). A tracker that is missing or throws is skipped, and never fails the submit. Keep personal data out. Ignored by `vehicle-quotation-form`.',
+    example: `{
+  "data": {
+    "analyticsCalls": [
+      { "function": "gtag", "args": ["event", "contact_us", { "form_name": "Contact Us", "form_language": "{language}" }] },
+      { "function": "fbq", "args": ["track", "Lead", { "content_name": "Book a Test Drive", "vehicle": "{vehicle}" }] }
+    ]
+  }
+}`,
+    absent: 'Only the `pushAnalyticsEventTo` event, if configured, is sent.',
+    seeAlso: ['pushAnalyticsEventTo'],
   },
 
   {
