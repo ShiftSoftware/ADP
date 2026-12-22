@@ -213,6 +213,21 @@ export const getMarketingValues = (structure?: FormHookInterface<any>['structure
   return marketingValues;
 };
 
+export const pushAnalyticsEvent = (context: FormHookInterface<any>, formValues: Record<string, any>) => {
+  const holder = context.structure?.data?.pushAnalyticsEventTo as string | undefined;
+  const event = context.structure?.data?.analyticsEvent as Record<string, any> | undefined;
+  if (!holder || !event?.event) return;
+
+  const fields = Object.entries((context.structure?.data?.analyticsFields || {}) as Record<string, string>).map(([key, field]) => {
+    const value = formValues[field];
+    const label = context[`${field}List`]?.find(option => `${option.value}` === `${value}`)?.label;
+    return [key, label ?? value];
+  });
+
+  window[holder] = window[holder] || [];
+  window[holder].push({ ...event, form_language: context.localeLanguage || 'en', ...Object.fromEntries(fields) });
+};
+
 export const onFormSubmit = async <T>({ context, formValues, middleware, afterSuccess }: OnFormSubmit<T>) => {
   try {
     context.setIsLoading(true);
@@ -315,6 +330,8 @@ export const onFormSubmit = async <T>({ context, formValues, middleware, afterSu
       const result = await response.json().catch(() => ({}));
 
       if (afterSuccess) await afterSuccess(payload, header);
+
+      pushAnalyticsEvent(context, formValues);
 
       context.setSuccessCallback(result);
 
