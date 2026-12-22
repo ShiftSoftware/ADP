@@ -310,9 +310,22 @@
    Body: rows
    ------------------------------------------------------------------------------------------- */
 
+/* A transition here replaces the .collapsible ones, so they are repeated with min-height added. */
 .ssc-body {
   min-height: var(--body-rest);
-  transition: min-height var(--settle) ease;
+  transition:
+    grid-template-rows var(--settle) ease,
+    opacity var(--settle) ease,
+    visibility 0s linear var(--settle),
+    min-height var(--settle) ease;
+}
+
+.ssc-body[data-open='true'] {
+  transition:
+    grid-template-rows var(--settle) ease,
+    opacity var(--settle) ease,
+    visibility 0s,
+    min-height var(--settle) ease;
 }
 
 /* The note alone, with nothing in the body above it: the body gives up its resting height. */
