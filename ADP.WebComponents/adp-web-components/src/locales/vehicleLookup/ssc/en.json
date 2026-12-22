@@ -63,5 +63,6 @@
   "traceVerdictWarrantyClaim": "Repaired according to a warranty claim.",
   "traceVerdictServiceHistory": "Repaired according to the service history.",
   "customerActionTitle": "What to do next",
-  "customerAction": "Your vehicle needs this work under a manufacturer service campaign. Please visit an authorized service center as soon as possible to have it done."
+  "customerAction": "Your vehicle needs this work under a manufacturer service campaign. Please visit an authorized service center as soon as possible to have it done.",
+  "customerActionManufacturer": "The manufacturer reports a pending service campaign for your vehicle. Please visit an authorized service center as soon as possible; they will check which work is needed."
 }

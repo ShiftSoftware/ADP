@@ -312,6 +312,16 @@
 
 .ssc-body {
   min-height: var(--body-rest);
+  transition: min-height var(--settle) ease;
+}
+
+/* The note alone, with nothing in the body above it: the body gives up its resting height. */
+.ssc-grid[data-note-only='true'] .ssc-body {
+  min-height: 0;
+}
+
+.ssc-grid[data-note-only='true'] .ssc-action {
+  margin-top: 16px;
 }
 
 .ssc-body-inner {
@@ -981,6 +991,8 @@
 
 .ssc-action {
   display: flex;
+  /* A host page's own alignment inherits into the shadow root; the note follows the reading direction. */
+  text-align: start;
   gap: 12px;
   align-items: flex-start;
   margin: 4px 20px 18px;
@@ -1040,6 +1052,13 @@
   --art-halo: rgba(183, 121, 31, 0.08);
 }
 
+.ssc-art.is-service {
+  --art-hue: var(--blue);
+  --art-tint: var(--blue-tint);
+  --art-rim: var(--blue-rim);
+  --art-halo: rgba(48, 113, 169, 0.07);
+}
+
 .ssc-art-halo {
   position: relative;
   display: grid;
@@ -1071,6 +1090,12 @@
   color: #ffffff;
   background: var(--art-hue);
   box-shadow: 0 0 0 3px var(--paper, #ffffff);
+}
+
+.ssc-art-badge-wrench {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2.4;
 }
 
 .ssc-art-badge-icon {

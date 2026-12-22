@@ -256,6 +256,17 @@ describe('SscCampaigns', () => {
     expect(repaired.body.querySelector('.ssc-action-slot')?.getAttribute('data-open')).toBe('false');
   });
 
+  it('tells a customer what to do when the manufacturer reports a pending campaign', async () => {
+    const pending = await render({ authorized: false, checkStatus: 'recallExists', customerMode: true });
+
+    expect(pending.body.querySelector('.ssc-action-slot')?.getAttribute('data-open')).toBe('true');
+    expect(pending.body.querySelector('.ssc-action-text')?.textContent).toBe(sscLocale.customerActionManufacturer);
+
+    const clear = await render({ authorized: false, checkStatus: 'noRecall', customerMode: true });
+
+    expect(clear.body.querySelector('.ssc-action-slot')?.getAttribute('data-open')).toBe('false');
+  });
+
   it('tells the reader the check was skipped for this vehicle, and offers to run it', async () => {
     const onRunLookup = jest.fn();
     const page = await render({ vehicleLoaded: false, skipped: true, onRunLookup });
