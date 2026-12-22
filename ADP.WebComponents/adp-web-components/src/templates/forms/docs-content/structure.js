@@ -268,6 +268,42 @@ export const dataKeys = [
   },
 
   {
+    key: 'pushAnalyticsEventTo',
+    type: 'string',
+    summary:
+      'Names a window array, usually `dataLayer`. After the server confirms a submit, one object is pushed to it: the `analyticsEvent` keys, then `form_language` (the form language), then the `analyticsFields` values. Tag Manager tags can fire on its `event`, which a success message inside the shadow DOM cannot do. `vehicle-quotation-form` has its own submit and always pushes `get_a_quote` with lead details when this key is set.',
+    example: `{
+  "data": {
+    "requestUrl": "https://example.invalid/api/bookings",
+    "pushAnalyticsEventTo": "dataLayer",
+    "analyticsEvent": { "event": "book_a_service", "form_name": "Book a Service" },
+    "analyticsFields": { "vehicle_model": "vehicle" }
+  }
+}`,
+    absent: 'No event is pushed.',
+    seeAlso: ['analyticsEvent', 'analyticsFields'],
+  },
+
+  {
+    key: 'analyticsEvent',
+    type: 'Record<string, string>',
+    summary: 'The fixed part of the pushed object. It must have an `event` key, or nothing is pushed. Ignored by `vehicle-quotation-form`.',
+    example: `{ "data": { "pushAnalyticsEventTo": "dataLayer", "analyticsEvent": { "event": "book_a_service", "form_name": "Book a Service" } } }`,
+    absent: 'No event is pushed.',
+    seeAlso: ['pushAnalyticsEventTo', 'analyticsFields'],
+  },
+
+  {
+    key: 'analyticsFields',
+    type: 'Record<string, string>',
+    summary:
+      'Maps a key of the pushed object to a form field name. A select field sends the label of the chosen option, any other field its value. Keep personal data (name, phone, email) out of it: everything in the data layer reaches every tag on the page.',
+    example: `{ "data": { "pushAnalyticsEventTo": "dataLayer", "analyticsEvent": { "event": "book_a_service" }, "analyticsFields": { "vehicle_model": "vehicle" } } }`,
+    absent: 'Only the `analyticsEvent` keys and `form_language` are pushed.',
+    seeAlso: ['pushAnalyticsEventTo', 'analyticsEvent'],
+  },
+
+  {
     key: 'localization',
     type: 'Record<LanguageKeys, object>',
     summary:

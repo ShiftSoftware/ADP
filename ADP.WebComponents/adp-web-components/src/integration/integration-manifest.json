@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "package": "adp-web-components",
-  "packageVersion": "0.4.39",
+  "packageVersion": "0.4.40",
   "outputFamily": "per-component",
   "components": [
     {
