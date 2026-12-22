@@ -10,6 +10,7 @@ import { SscRepairTraceWarrantyClaimDTO } from '~types/generated/vehicle-lookup/
 import { LookupHeadWait, VerdictState } from '~features/vehicle-info-layout';
 import { CarFrontIcon } from '~assets/car-front-icon';
 import { SearchIcon } from '~assets/search-icon';
+import { WrenchIcon } from '~assets/wrench-icon';
 import { InfoIcon } from '~assets/info-icon';
 
 import { BADGE_GLYPHS } from './glyphs';
@@ -177,7 +178,8 @@ export const panelVerdict = ({ locale, vehicleLoaded, authorized, campaigns, che
 export const panelBody = ({ vehicleLoaded, authorized, campaigns, checkAvailable, checkStatus, skipped, customerMode, error }: PanelState): BodyKind => {
   if (error) return 'error';
   if (!vehicleLoaded) return skipped ? 'run' : 'none';
-  if (authorized === false) return checkStatus ? 'answer' : checkAvailable ? 'check' : 'none';
+  // A customer told "pending" without a campaign list gets the note alone; a picture would only alarm.
+  if (authorized === false) return checkStatus ? (customerMode && checkStatus === 'recallExists' ? 'none' : 'answer') : checkAvailable ? 'check' : 'none';
   return campaignsOf(campaigns, customerMode).length > 0 ? 'rows' : 'clear';
 };
 
@@ -308,12 +310,12 @@ const PartChip = ({ partNumber, isAvailable, locale }: { partNumber: string; isA
  * An outcome without a list gets a picture: the car on a halo, with the verdict's glyph as its badge. A
  * failed lookup is about the search, not the vehicle, so it gets the magnifier instead of a car.
  */
-const LookupArt = ({ tone, failed = false }: { tone: Tone; failed?: boolean }) => (
-  <div class={`ssc-art is-${tone}`} aria-hidden="true">
+const LookupArt = ({ tone, failed = false, service = false }: { tone: Tone; failed?: boolean; service?: boolean }) => (
+  <div class={{ 'ssc-art': true, [`is-${tone}`]: !service, 'is-service': service }} aria-hidden="true">
     <span class="ssc-art-halo">
       {failed ? <SearchIcon class="ssc-art-icon" /> : <CarFrontIcon class="ssc-art-icon" />}
       <span class="ssc-art-badge">
-        <Glyph kind={failed ? 'alert' : TONE_GLYPH[tone]} className="ssc-art-badge-icon" />
+        {service ? <WrenchIcon class="ssc-art-badge-wrench" /> : <Glyph kind={failed ? 'alert' : TONE_GLYPH[tone]} className="ssc-art-badge-icon" />}
       </span>
     </span>
   </div>
@@ -575,7 +577,9 @@ export const SscCampaigns: FunctionalComponent<Props> = (props, children) => {
 
   const items = props.vehicleLoaded && props.authorized !== false ? campaignsOf(props.campaigns, customerMode) : [];
   const openDrawer = openDrawerKey(props);
-  const actionOpen = bodyOpen && body === 'rows';
+  // The manufacturer's "pending" names no campaign, so it gets its own wording of the same next step.
+  const manufacturerPending = props.authorized === false && props.checkStatus === 'recallExists';
+  const actionOpen = !loading && ((bodyOpen && body === 'rows') || manufacturerPending);
 
   return (
     <section class="ssc-card" data-verdict={verdict.state} data-phase={busy ? 'busy' : 'settled'}>
@@ -589,7 +593,11 @@ export const SscCampaigns: FunctionalComponent<Props> = (props, children) => {
 
       {/* lookup-slide: the region under the head that travels on a composite's tab switch, clipped so it passes under the head, never over it. */}
       <div class="lookup-slide-clip">
-        <div class={{ 'ssc-grid': true, 'lookup-slide': true, 'has-trace': showTrace, 'is-customer': customerMode }} role={roles ? 'table' : null}>
+        <div
+          class={{ 'ssc-grid': true, 'lookup-slide': true, 'has-trace': showTrace, 'is-customer': customerMode }}
+          data-note-only={customerMode && manufacturerPending && !loading ? 'true' : 'false'}
+          role={roles ? 'table' : null}
+        >
           <div class="ssc-lead layer-stack" data-lead={lead}>
             <div
               class={{ 'layer': true, 'ssc-lead-notice': true, [`is-${notice?.tone ?? 'none'}`]: !!notice }}
@@ -737,7 +745,8 @@ export const SscCampaigns: FunctionalComponent<Props> = (props, children) => {
                     </Collapsible>
                   </div>
                   <div class="layer ssc-answer" data-active={shown === 'answer' ? 'true' : 'false'}>
-                    {props.checkStatus && <LookupArt tone={ANSWER_TONE[props.checkStatus]} />}
+                    {/* A pending answer asks for a service visit, not an alarm: the calm blue of the note under it, with a wrench. */}
+                    {props.checkStatus && <LookupArt tone={ANSWER_TONE[props.checkStatus]} service={props.checkStatus === 'recallExists'} />}
                   </div>
                 </div>
               )}
@@ -764,7 +773,7 @@ export const SscCampaigns: FunctionalComponent<Props> = (props, children) => {
                   <InfoIcon class="ssc-action-icon" />
                   <div>
                     <strong class="ssc-action-title">{locale.customerActionTitle}</strong>
-                    <p class="ssc-action-text">{locale.customerAction}</p>
+                    <p class="ssc-action-text">{manufacturerPending ? locale.customerActionManufacturer : locale.customerAction}</p>
                   </div>
                 </div>
               </div>
