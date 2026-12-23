@@ -137,6 +137,18 @@ public sealed class SnapshotSource
     /// </summary>
     public bool ReadBetweenCycles { get; init; }
 
+    /// <summary>
+    /// When a merge of this source changed a row, publish in the same cycle and do not wait for
+    /// <see cref="SnapshotAgentOptions.PublishCadence"/>. The main set goes first, then the scoped sets that carry
+    /// the table. For a small table whose readers wait for each row. A main publish that fails is tried again in the
+    /// next cycle, and a scoped one at the next publish.
+    ///
+    /// <para>Sets then follow each other faster, and retention counts sets, so each one lives shorter. Raise
+    /// <see cref="SnapshotAgentOptions.KeepPublishes"/> and <see cref="SnapshotScopedPublish.KeepPublishes"/> so that
+    /// a slow reader still finds its files. Off by default.</para>
+    /// </summary>
+    public bool PublishWhenChanged { get; init; }
+
     /// <summary>True when this source was built with the synchronous <see cref="Ingest"/> delegate.</summary>
     public bool HasSynchronousIngest { get; private set; }
 

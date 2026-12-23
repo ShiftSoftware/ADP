@@ -68,6 +68,17 @@ public sealed class SnapshotPublishOptions
     public bool ScopedToItsTables { get; init; }
 
     /// <summary>
+    /// Publish only the rows with this <c>_SourceScope</c> (<see cref="SnapshotScopedPublish.SourceScope"/>).
+    /// <see cref="Sources"/> then holds only the sources of this scope. Null: every row.
+    /// </summary>
+    internal string? OnlySourceScope { get; init; }
+
+    /// <summary>The rows of a table that this publish carries, as a <c>WHERE</c> condition.</summary>
+    internal string RowsPredicate => OnlySourceScope is null
+        ? "true"
+        : $"\"{BookkeepingColumns.SourceScope}\" = '{OnlySourceScope.Replace("'", "''")}'";
+
+    /// <summary>
     /// Published sets kept by retention; parquet referenced by any kept manifest survives.
     ///
     /// <para><b>This is a recovery parameter, not a storage-cost knob.</b> Cold start walks
@@ -201,6 +212,13 @@ public sealed class SnapshotPublishOptions
                     throw new ArgumentException($"Source '{source.Key}' has no record-identity descriptor.");
                 source.RecordIdentity.Validate("<publish configuration>", table.Name, source.Key);
             }
+        }
+
+        if (OnlySourceScope is not null
+            && Sources.FirstOrDefault(source => source.SourceScope != OnlySourceScope) is { } otherScope)
+        {
+            throw new ArgumentException(
+                $"This publish carries scope '{OnlySourceScope}' only, but source '{otherScope.Key}' has scope '{otherScope.SourceScope ?? "<null>"}'.");
         }
 
         var foreignSources = Sources

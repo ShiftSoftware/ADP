@@ -352,6 +352,27 @@ public sealed class SnapshotAgentLoopKeepGateTests : IDisposable
         Assert.Contains("only a source with Fetch", fetch.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASourceThatPublishesWhenChanged_IsPublishedByTheCycleThatMergesItsRead(bool between)
+    {
+        // Every read brings a new quantity. The publish cadence is five minutes.
+        var log = new Reader("log", group: null);
+        using var loop = Loop([log.Source(TimeSpan.FromMinutes(1), between, publishWhenChanged: true)], Gate("a"));
+        var (run, stop) = Start(loop);
+
+        for (var minute = 1; minute <= 3; minute++)
+        {
+            await WaitUntilAsync(() => log.Merges == minute && Publishes() == minute && IsClean(), $"publish {minute}");
+            await AdvanceAsync(loop, TimeSpan.FromMinutes(1));
+        }
+
+        await StopAsync(run, stop);
+
+        int Publishes() => events.Count(entry => entry.Message.StartsWith("Published", StringComparison.Ordinal));
+    }
+
     // ---- Helpers ----------------------------------------------------------------------------------------
 
     private bool IsClean() => blob.Marker.State == WriteGateMarkerState.Clean;
@@ -522,7 +543,8 @@ public sealed class SnapshotAgentLoopKeepGateTests : IDisposable
 
         public void Let(int reads = 1) => release.Release(reads);
 
-        public SnapshotSource Source(TimeSpan cadence, bool between, Concurrency? concurrency = null)
+        public SnapshotSource Source(
+            TimeSpan cadence, bool between, Concurrency? concurrency = null, bool publishWhenChanged = false)
         {
             var table = new SnapshotTableDefinition($"T_{key}",
                 [new SnapshotColumn("Code", "VARCHAR"), new SnapshotColumn("Quantity", "INTEGER")]);
@@ -534,6 +556,7 @@ public sealed class SnapshotAgentLoopKeepGateTests : IDisposable
                 Cadence = cadence,
                 ConcurrencyGroup = group,
                 ReadBetweenCycles = between,
+                PublishWhenChanged = publishWhenChanged,
                 Fetch = context =>
                 {
                     var number = Interlocked.Increment(ref reads);

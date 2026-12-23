@@ -128,13 +128,18 @@ public static class SnapshotPublisher
             {
                 throw;
             }
-            catch
+            // Not for a set of one scope: unread, that manifest may name other rows (PlaceHoldsOtherRows).
+            catch when (options.OnlySourceScope is null)
             {
                 baseline.Clear();
             }
 
             if (previous is not null)
             {
+                if (options.OnlySourceScope is not null
+                    && previous.Tables.Any(table => table.SourceCatalog.Any(source => source.SourceScope != options.OnlySourceScope)))
+                    throw PlaceHoldsOtherRows(options, publishStore, PublishPath.FileName(previousPath));
+
                 if (previous.SchemaVersion > SnapshotStore.CurrentSchemaVersion)
                     throw new InvalidOperationException(
                         $"Refusing to publish schema v{SnapshotStore.CurrentSchemaVersion} over newer " +
@@ -151,6 +156,10 @@ public static class SnapshotPublisher
                 }
             }
         }
+
+        if (options.OnlySourceScope is not null
+            && SnapshotRetention.ForeignManifest(publishStore.List(), options.SnapshotName) is { } foreignManifest)
+            throw PlaceHoldsOtherRows(options, publishStore, foreignManifest);
 
         // The publish stamp names every file of this run; strictly above the previous manifest's
         // stamp so resolve-newest (ordinal name sort) can never tie or go backward.
@@ -181,7 +190,7 @@ public static class SnapshotPublisher
         foreach (var table in options.Tables)
         {
             if (residency[table.Name] == SnapshotResidency.Resident)
-                EnsureSourceVersionContract(store, table, sourceCatalogs[table.Name]);
+                EnsureSourceVersionContract(store, table, options, sourceCatalogs[table.Name]);
         }
         EnsureGlobalSequenceContract(store, options.Tables);
 
@@ -257,7 +266,7 @@ public static class SnapshotPublisher
                 continue;
             }
 
-            var signature = ReadSignature(store, table);
+            var signature = ReadSignature(store, table, options);
 
             // Reuse needs more than signature equality: the baseline's files must still be
             // readable at the expected row count (a torn file from a crash would otherwise be
@@ -374,6 +383,20 @@ public static class SnapshotPublisher
             StablePointerError = pointerError,
         };
     }
+
+    private static InvalidOperationException PlaceHoldsOtherRows(
+        SnapshotPublishOptions options, PublishStore publishStore, string manifestFile) => new(
+        $"Refusing to publish the rows of scope '{options.OnlySourceScope}' to '{publishStore.Root}': '{manifestFile}' there " +
+        "belongs to another set, or to one with other rows, and its files would stay readable. Give this set a new, empty place, or empty this one.");
+
+    /// <summary>The highest change sequence of the rows that this publish carries.</summary>
+    private static long ReadHighestChangeSequence(SnapshotStore store, SnapshotPublishOptions options) =>
+        options.Tables.Max(table => Convert.ToInt64(store.ExecuteScalar(
+            $"""
+            SELECT coalesce(max("{BookkeepingColumns.ChangeSequence}"), 0)
+            FROM {table.QualifiedName}
+            WHERE {options.RowsPredicate}
+            """)));
 
     private static SnapshotRetentionResult Sweep(SnapshotPublishOptions options, PublishStore publishStore)
     {
@@ -499,14 +522,16 @@ public static class SnapshotPublisher
         return Convert.ToInt64(store.ExecuteScalar(
             $"""
             SELECT count(*) FROM {table.QualifiedName}
-            WHERE "{BookkeepingColumns.LastReplicationDate}" IS NULL
-               OR "{BookkeepingColumns.LastReplicationDate}" < "{BookkeepingColumns.ReplicationModified}"
+            WHERE {options.RowsPredicate}
+              AND ("{BookkeepingColumns.LastReplicationDate}" IS NULL
+                   OR "{BookkeepingColumns.LastReplicationDate}" < "{BookkeepingColumns.ReplicationModified}")
             """));
     }
 
     private static void EnsureSourceVersionContract(
         SnapshotStore store,
         SnapshotTableDefinition table,
+        SnapshotPublishOptions options,
         IReadOnlyList<PublishedSourceCatalogEntry> sourceCatalog)
     {
         long invalid, duplicateKeys;
@@ -524,6 +549,7 @@ public static class SnapshotPublisher
                         OR "{BookkeepingColumns.ChangeRecordedAt}" IS NULL),
                     count(*) - count(DISTINCT "{BookkeepingColumns.PrimaryKey}")
                 FROM {table.QualifiedName}
+                WHERE {options.RowsPredicate}
                 """;
             using var reader = command.ExecuteReader();
             reader.Read();
@@ -563,7 +589,8 @@ public static class SnapshotPublisher
                     $"not internally owned by catalog source '{source.SourceKey}'. Reingest that source before publishing.");
         }
 
-        var rowCount = Convert.ToInt64(store.ExecuteScalar($"SELECT count(*) FROM {table.QualifiedName}"));
+        var rowCount = Convert.ToInt64(store.ExecuteScalar(
+            $"SELECT count(*) FROM {table.QualifiedName} WHERE {options.RowsPredicate}"));
         if (attributed != rowCount)
             throw new InvalidOperationException(
                 $"Table '{table.Name}' has {rowCount - attributed} row(s) whose _SourceScope is not owned by exactly one source catalog entry.");
@@ -620,13 +647,15 @@ public static class SnapshotPublisher
         return $"coalesce(CAST(bit_xor(hash(concat_ws(chr(31), {string.Join(", ", parts)}))) AS VARCHAR), '0')";
     }
 
-    private static TableSignature ReadSignature(SnapshotStore store, SnapshotTableDefinition table)
+    private static TableSignature ReadSignature(
+        SnapshotStore store, SnapshotTableDefinition table, SnapshotPublishOptions options)
     {
         using var command = store.Connection.CreateCommand();
         command.CommandText =
             $"""
             SELECT count(*), {StateHashExpression()}, max("{BookkeepingColumns.LastModified}")
             FROM {table.QualifiedName}
+            WHERE {options.RowsPredicate}
             """;
 
         using var reader = command.ExecuteReader();
@@ -826,7 +855,7 @@ public static class SnapshotPublisher
 
         store.Execute(
             $"""
-            COPY (SELECT {columns} FROM {table.QualifiedName} ORDER BY {orderBy})
+            COPY (SELECT {columns} FROM {table.QualifiedName} WHERE {options.RowsPredicate} ORDER BY {orderBy})
             TO '{EscapePath(destination)}' (FORMAT parquet, COMPRESSION zstd)
             """);
 
@@ -882,7 +911,10 @@ public static class SnapshotPublisher
             Tables: tables,
             SourceStamps: sourceStamps.Count == 0 ? null : sourceStamps)
         {
-            ChangeSequenceHighWatermark = store.ReadChangeSequenceHighWatermark(),
+            // The store's own number would show a reader of one scope how much the others change.
+            ChangeSequenceHighWatermark = options.OnlySourceScope is null
+                ? store.ReadChangeSequenceHighWatermark()
+                : ReadHighestChangeSequence(store, options),
             SourceCursors = sourceCursors.Count == 0 ? null : sourceCursors,
             SourceRuns = sourceRuns.Count == 0 ? null : sourceRuns,
         };

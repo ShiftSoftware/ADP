@@ -55,7 +55,10 @@ public sealed class SnapshotAgentOptions
 
     public required string SnapshotName { get; init; }
 
-    /// <summary>Minimum interval between publishes. The publisher itself skips unchanged sets.</summary>
+    /// <summary>
+    /// Minimum interval between publishes, except after a change in a source with
+    /// <see cref="SnapshotSource.PublishWhenChanged"/>. The publisher itself skips unchanged sets.
+    /// </summary>
     public TimeSpan PublishCadence { get; init; } = TimeSpan.FromMinutes(1);
 
     /// <summary>
@@ -829,6 +832,7 @@ public sealed class SnapshotAgentLoop : IDisposable
         var ingestPeakWidth = 0;
         SnapshotPublishResult? publish = null;
         IReadOnlyList<SnapshotAgentScopedPublishRun> scopedPublishes = [];
+        var publishNow = false;
         var ran = false;
 
         try
@@ -912,6 +916,14 @@ public sealed class SnapshotAgentLoop : IDisposable
 
                         var merge = outcome.Merge!;
                         sourceRuns.Add(new SnapshotAgentSourceRun(source.Key, merge, null));
+
+                        if (source.PublishWhenChanged
+                            && merge.RowsInserted + merge.RowsUpdated + merge.RowsTombstoned > 0)
+                        {
+                            publishNow = true;
+                            // Still due in the next cycle when this one ends before its publish.
+                            nextPublish = DateTimeOffset.MinValue;
+                        }
 
                         // The gate and guard skips are the system working, not a problem — warning
                         // on them would make the healthy steady state the noisiest thing in the log.
@@ -1022,23 +1034,34 @@ public sealed class SnapshotAgentLoop : IDisposable
                 }
             }
 
-            var publishDue = work.Publish;
+            var publishDue = work.Publish || publishNow;
             if (publishDue && !token.IsCancellationRequested)
             {
                 // The gate is what makes publishing to the shared location safe — if the lease
                 // was lost mid-cycle, another instance may already be publishing there.
                 ownershipGuard?.Invoke();
-                publish = SnapshotPublisher.Publish(store!, new SnapshotPublishOptions
+                try
                 {
-                    PublishDirectory = options.PublishDirectory,
-                    Store = options.PublishStore,
-                    SnapshotName = options.SnapshotName,
-                    Tables = options.Registry.Tables,
-                    Sources = options.Registry.Sources,
-                    SortColumns = options.SortColumns,
-                    KeepPublishes = options.KeepPublishes,
-                    OwnershipGuard = ownershipGuard,
-                });
+                    publish = SnapshotPublisher.Publish(store!, new SnapshotPublishOptions
+                    {
+                        PublishDirectory = options.PublishDirectory,
+                        Store = options.PublishStore,
+                        SnapshotName = options.SnapshotName,
+                        Tables = options.Registry.Tables,
+                        Sources = options.Registry.Sources,
+                        SortColumns = options.SortColumns,
+                        KeepPublishes = options.KeepPublishes,
+                        OwnershipGuard = ownershipGuard,
+                    });
+                }
+                catch
+                {
+                    // It can fail after its commit. The next one then finds nothing to export, so nothing would
+                    // tell the scoped sets that their tables changed.
+                    scopedPublishesCurrent.Clear();
+                    throw;
+                }
+
                 nextPublish = options.TimeProvider.GetUtcNow() + options.PublishCadence;
                 WarnAboutThePointer("The main published set", publish);
 
@@ -1772,8 +1795,8 @@ public sealed class SnapshotAgentLoop : IDisposable
     /// Publishes each scoped set that needs it, after the main publish and under the same gate.
     ///
     /// <para><b>When one needs it.</b> When the main publish exported one of its tables: the main publisher
-    /// exports a table exactly when its rows changed, so that is the signal. And once per process, because what
-    /// its store holds is not known before it has been read. Every other cycle skips it without a storage call,
+    /// exports a table exactly when its rows changed, so that is the signal. And once per process and after a
+    /// main publish that failed, because what its store holds is then not known. Every other cycle skips it without a storage call,
     /// which matters: a publish lists its store and reads its newest manifest, and this runs at the main cadence
     /// with the gate held.</para>
     ///
@@ -1790,17 +1813,19 @@ public sealed class SnapshotAgentLoop : IDisposable
 
         var runs = new List<SnapshotAgentScopedPublishRun>();
 
+        // Before the first of them, so that a set this cycle does not reach is still owed in the next one.
+        scopedPublishesCurrent.ExceptWith(options.ScopedPublishes
+            .Where(scoped => main.TablesExported.Any(exported =>
+                scoped.Tables.Contains(exported, StringComparer.OrdinalIgnoreCase)))
+            .Select(scoped => scoped.SnapshotName));
+
         foreach (var scoped in options.ScopedPublishes)
         {
             if (token.IsCancellationRequested)
                 break;
 
-            var itsTablesChanged = main.TablesExported.Any(exported =>
-                scoped.Tables.Contains(exported, StringComparer.OrdinalIgnoreCase));
-            if (!itsTablesChanged && scopedPublishesCurrent.Contains(scoped.SnapshotName))
+            if (scopedPublishesCurrent.Contains(scoped.SnapshotName))
                 continue;
-
-            scopedPublishesCurrent.Remove(scoped.SnapshotName);
 
             // Another instance may be publishing here if the lease was lost mid-cycle.
             ownershipGuard?.Invoke();
@@ -1818,10 +1843,14 @@ public sealed class SnapshotAgentLoop : IDisposable
                     SnapshotName = scoped.SnapshotName,
                     Tables = tables,
                     Sources = [.. options.Registry.Sources.Where(source =>
-                        scoped.Tables.Contains(source.Table.Name, StringComparer.OrdinalIgnoreCase))],
-                    SortColumns = options.SortColumns,
+                        scoped.Tables.Contains(source.Table.Name, StringComparer.OrdinalIgnoreCase)
+                        && (scoped.SourceScope is null || source.SourceScope == scoped.SourceScope))],
+                    SortColumns = options.SortColumns?
+                        .Where(sort => scoped.Tables.Contains(sort.Key, StringComparer.OrdinalIgnoreCase))
+                        .ToDictionary(sort => sort.Key, sort => sort.Value),
                     KeepPublishes = scoped.KeepPublishes,
                     ScopedToItsTables = true,
+                    OnlySourceScope = scoped.SourceScope,
                     OwnershipGuard = ownershipGuard,
                 });
 
@@ -1834,6 +1863,12 @@ public sealed class SnapshotAgentLoop : IDisposable
                     Emit(SnapshotAgentEventLevel.Info,
                         $"Scoped publish '{scoped.SnapshotName}': published {result.ManifestFile} " +
                         $"(exported: {string.Join(", ", result.TablesExported)}).");
+
+                if (scoped.SourceScope is not null && result.Status == SnapshotPublishStatus.Published
+                    && result.TablesWithNoRows.Count > 0)
+                    Emit(SnapshotAgentEventLevel.Warning,
+                        $"Scoped publish '{scoped.SnapshotName}': no row has the scope '{scoped.SourceScope}' in " +
+                        $"{string.Join(", ", result.TablesWithNoRows)}.");
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -1901,6 +1936,8 @@ public sealed class SnapshotAgentLoop : IDisposable
                     $"{string.Join(", ", deferrable)}. Their rows may exist only in the main published copy, and a " +
                     "scoped publish exports from the write database.");
 
+            ValidateScope(scoped, options.Registry);
+
             var root = RootOf(scoped.Store, scoped.PublishDirectory);
             foreach (var (otherName, otherRoot) in locations)
             {
@@ -1912,6 +1949,33 @@ public sealed class SnapshotAgentLoop : IDisposable
             }
 
             locations.Add(($"scoped publish '{scoped.SnapshotName}'", root));
+        }
+    }
+
+    /// <summary>Refuses a set that could give its reader another owner's rows, or none without saying so.</summary>
+    private static void ValidateScope(SnapshotScopedPublish scoped, SourceRegistry registry)
+    {
+        if (scoped.SourceScope is not null && scoped.AllScopes)
+            throw new SnapshotScopedPublishConfigurationException(
+                $"Scoped publish '{scoped.SnapshotName}': set SourceScope or AllScopes, not both.");
+
+        foreach (var table in scoped.Tables)
+        {
+            var scopes = registry.Sources
+                .Where(source => source.Table.Name.Equals(table, StringComparison.OrdinalIgnoreCase))
+                .Select(source => source.SourceScope)
+                .ToList();
+
+            if (scoped.SourceScope is null && !scoped.AllScopes && scopes.Any(scope => scope is not null))
+                throw new SnapshotScopedPublishConfigurationException(
+                    $"Scoped publish '{scoped.SnapshotName}': the rows of table '{table}' have scopes " +
+                    $"({string.Join(", ", scopes.Select(scope => scope ?? "<null>"))}). Set SourceScope to carry one of them, " +
+                    "or AllScopes to carry them all.");
+
+            if (scoped.SourceScope is not null && !scopes.Contains(scoped.SourceScope))
+                throw new SnapshotScopedPublishConfigurationException(
+                    $"Scoped publish '{scoped.SnapshotName}': no source of table '{table}' has the scope " +
+                    $"'{scoped.SourceScope}'. The set would be empty.");
         }
     }
 

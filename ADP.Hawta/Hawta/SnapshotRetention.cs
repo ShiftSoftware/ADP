@@ -72,12 +72,7 @@ public static class SnapshotRetention
         // TopDirectoryOnly; blob listing is flat-and-recursive, so without the filter a nested
         // .json would read as a foreign manifest and disable parquet cleanup permanently — a
         // failure that presents as "retention silently stopped reclaiming space".
-        var ownPattern = PublishedSnapshot.ManifestPattern(options.SnapshotName);
-        var foreignManifestPresent = inventory
-            .Where(entry => !entry.RelativePath.Contains('/'))
-            .Select(entry => PublishPath.FileName(entry.Location))
-            .Any(name => AnyManifestShape.IsMatch(name) && !ownPattern.IsMatch(name));
-        if (foreignManifestPresent)
+        if (ForeignManifest(inventory, options.SnapshotName) is not null)
             return new SnapshotRetentionResult(manifestsDeleted, 0, skipped, heldByAge, CleanupSkipped: true);
 
         // The referenced set comes from EVERY manifest still on disk — kept ones, those whose
@@ -141,6 +136,16 @@ public static class SnapshotRetention
         }
 
         return new SnapshotRetentionResult(manifestsDeleted, parquetDeleted, skipped, heldByAge, CleanupSkipped: false);
+    }
+
+    /// <summary>The name of a manifest that another published set left in this place, or null.</summary>
+    internal static string? ForeignManifest(IEnumerable<PublishEntry> inventory, string snapshotName)
+    {
+        var ownPattern = PublishedSnapshot.ManifestPattern(snapshotName);
+        return inventory
+            .Where(entry => !entry.RelativePath.Contains('/'))
+            .Select(entry => PublishPath.FileName(entry.Location))
+            .FirstOrDefault(name => AnyManifestShape.IsMatch(name) && !ownPattern.IsMatch(name));
     }
 
     private static readonly Regex AnyManifestShape =

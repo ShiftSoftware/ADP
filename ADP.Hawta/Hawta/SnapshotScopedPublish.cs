@@ -53,6 +53,29 @@ public sealed class SnapshotScopedPublish
     /// <summary>The names of the registry's tables this set carries. At least one.</summary>
     public required IReadOnlyList<string> Tables { get; init; }
 
+    /// <summary>
+    /// Carry only the rows with this <c>_SourceScope</c>, for a reader that may see one owner's rows only. The
+    /// manifest then names only that scope's sources, runs, row counts and highest change sequence. Every table of
+    /// the set needs a source with exactly this scope.
+    ///
+    /// <para>A set that starts to use a scope, or changes it, needs a new, empty place: the publish refuses a place
+    /// that already holds another set or other rows, because its reader could still open the old files.</para>
+    ///
+    /// <para><c>_ChangeSequence</c> counts the changes of the whole store, so gaps in it show the reader how many
+    /// other changes there were, but not which rows.</para>
+    ///
+    /// <para>The scope should also be part of each row's key. A row that moves to another scope under the same key
+    /// leaves this set without a tombstone, so a reader that keeps its own copy would keep the row.</para>
+    /// </summary>
+    public string? SourceScope { get; init; }
+
+    /// <summary>
+    /// Says that this set carries the rows of every scope on purpose. A set with a table whose sources have a scope
+    /// must set this or <see cref="SourceScope"/>, so a forgotten setting cannot give one owner's reader every owner's
+    /// rows. A table that names the owner only in a column of its own is not noticed.
+    /// </summary>
+    public bool AllScopes { get; init; }
+
     /// <summary>Published sets kept by retention in this location.</summary>
     public int KeepPublishes { get; init; } = 3;
 

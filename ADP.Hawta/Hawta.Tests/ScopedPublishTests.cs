@@ -22,22 +22,59 @@ public sealed class ScopedPublishTests : IDisposable
         public int TimesMadeReady { get; private set; }
         public bool Down { get; set; }
 
+        /// <summary>The next commit lands, and the caller is told that it did not.</summary>
+        public bool CommitLandsButFails { get; set; }
+
+        /// <summary>The next commit lands, and the clean-up after it fails.</summary>
+        public bool SweepFails { get; set; }
+
+        /// <summary>The next read of a manifest fails.</summary>
+        public bool ReadFails { get; set; }
+
+        public Action? OnReady { get; set; }
+
+        private bool committed;
+
         public override string Root => inner.Root;
 
         public override void EnsureReady()
         {
             TimesMadeReady++;
+            OnReady?.Invoke();
             if (Down)
                 throw new IOException("The scoped place is unreachable (simulated outage).");
+            if (SweepFails && committed)
+            {
+                SweepFails = false;
+                throw new IOException("The clean-up failed (simulated).");
+            }
             inner.EnsureReady();
         }
 
         public override IReadOnlyList<PublishEntry> List(string? relativePrefix = null) => inner.List(relativePrefix);
         public override bool Exists(string location) => inner.Exists(location);
-        public override string ReadAllText(string location) => inner.ReadAllText(location);
+        public override string ReadAllText(string location)
+        {
+            if (!ReadFails)
+                return inner.ReadAllText(location);
+
+            ReadFails = false;
+            throw new IOException("The manifest could not be read (simulated).");
+        }
+
         public override void WriteAllText(string location, string content) => inner.WriteAllText(location, content);
         public override PendingCommit PrepareCommit(string location, string content) => inner.PrepareCommit(location, content);
-        public override bool Commit(PendingCommit pending) => inner.Commit(pending);
+        public override bool Commit(PendingCommit pending)
+        {
+            committed = SweepFails;
+            var landed = inner.Commit(pending);
+            if (!CommitLandsButFails)
+                return landed;
+
+            CommitLandsButFails = false;
+            return false;
+        }
+
         public override bool Delete(string location) => inner.Delete(location);
         public override DateTime? LastWriteUtc(string location) => inner.LastWriteUtc(location);
         public override bool BulkWriteNeedsStaging => inner.BulkWriteNeedsStaging;
@@ -74,7 +111,8 @@ public sealed class ScopedPublishTests : IDisposable
         [new SnapshotColumn("Code", "VARCHAR"), new SnapshotColumn("Quantity", "INTEGER")]);
 
     private static Func<SnapshotSourceContext, SnapshotMergeResult> IngestOf(
-        string key, SnapshotTableDefinition table, Func<IEnumerable<(string Key, string Code, int Quantity)>> rows) => context =>
+        string key, SnapshotTableDefinition table, Func<IEnumerable<(string Key, string Code, int Quantity)>> rows,
+        string? scope = null) => context =>
     {
         var staging = context.Store.CreateStagingTable(table);
         foreach (var row in rows())
@@ -88,7 +126,7 @@ public sealed class ScopedPublishTests : IDisposable
                 row.Key, row.Code, row.Quantity);
         }
 
-        return SnapshotMerge.Execute(context.Store, table, staging, new SnapshotMergeOptions { Source = key, DeletesEnabled = true });
+        return SnapshotMerge.Execute(context.Store, table, staging, new SnapshotMergeOptions { Source = key, SourceScope = scope, DeletesEnabled = true });
     };
 
     private SourceRegistry Registry() => new(
@@ -125,14 +163,36 @@ public sealed class ScopedPublishTests : IDisposable
     private string? azureConnectionString;
 
     private SnapshotAgentLoop Loop(SourceRegistry registry, params SnapshotScopedPublish[] scoped) =>
+        Loop(registry, TimeSpan.FromMinutes(1), store: null, scoped);
+
+    [Fact]
+    public async Task SortColumns_OfATableOutsideTheSet_AreLeftOut()
+    {
+        widgets.Insert(0, ("W0", "zeta", 0));
+        gadgets.Insert(0, ("G0", "zeta", 0));
+        sortColumns = new Dictionary<string, IReadOnlyList<string>> { ["Widget"] = ["Code"], ["gadget"] = ["Code"] };
+        using var loop = Loop(Scoped());
+        var cycle = await loop.RunCycleAsync(TestContext.Current.CancellationToken);
+
+        Assert.Null(Assert.Single(cycle.ScopedPublishes).Error);
+        var gadget = PublishedSnapshot.ReadNewest(ScopedDir, ScopedName)!.Tables.Single();
+        Assert.Equal("gamma,zeta", Query(gadget, "string_agg(\"Code\", ',' ORDER BY file_row_number)", "file_row_number = true"));
+    }
+
+    private IReadOnlyDictionary<string, IReadOnlyList<string>>? sortColumns;
+
+    private SnapshotAgentLoop Loop(
+        SourceRegistry registry, TimeSpan publishCadence, PublishStore? store, params SnapshotScopedPublish[] scoped) =>
         new(new SnapshotAgentOptions
         {
             Registry = registry,
             AzureConnectionString = azureConnectionString,
             WriteDatabasePath = WriteDbPath,
             PublishDirectory = MainDir,
+            PublishStore = store,
             SnapshotName = MainName,
-            PublishCadence = TimeSpan.FromMinutes(1),
+            PublishCadence = publishCadence,
+            SortColumns = sortColumns,
             TimeProvider = clock,
             OnEvent = events.Add,
             ScopedPublishes = scoped,
@@ -398,6 +458,263 @@ public sealed class ScopedPublishTests : IDisposable
 
         var error = Assert.Throws<SnapshotScopedPublishConfigurationException>(() => Loop(registry, Scoped(null, "Widget")));
         Assert.Contains("can be Deferred", error.Message);
+    }
+
+    // Orders of two owners in one table: one source, and one scope, for each owner.
+    private readonly Dictionary<string, List<(string Key, string Code, int Quantity)>> orders = new()
+    {
+        ["north"] = [("north|1", "first", 1), ("north|2", "second", 1)],
+        ["south"] = [("south|1", "secret", 9)],
+    };
+
+    private static readonly SnapshotTableDefinition Order = new("Order",
+        [new SnapshotColumn("Code", "VARCHAR"), new SnapshotColumn("Quantity", "INTEGER")]);
+
+    private SourceRegistry OrdersRegistry(bool publishWhenChanged = false) => new(
+        [.. orders.Keys.Select(owner => new SnapshotSource
+        {
+            Key = $"orders/{owner}",
+            SourceScope = owner,
+            RecordIdentity = SourceRecordIdentityDescriptor.LogicalKey("Code"),
+            Table = Order,
+            Cadence = TimeSpan.FromMinutes(1),
+            PublishWhenChanged = publishWhenChanged,
+            Ingest = IngestOf($"orders/{owner}", Order, () => orders[owner], owner),
+        })]);
+
+    private SnapshotScopedPublish OrdersOf(
+        string? owner, bool allScopes = false, string name = ScopedName, string? directory = null, PublishStore? store = null) => new()
+    {
+        SnapshotName = name, PublishDirectory = directory ?? ScopedDir, Store = store, Tables = ["Order"],
+        SourceScope = owner, AllScopes = allScopes,
+    };
+
+    private long OrdersIn(string directory, string name = ScopedName) =>
+        PublishedSnapshot.ReadNewest(directory, name)!.Tables.Single().RowCount;
+
+    [Fact]
+    public async Task ASetOfOneScope_CarriesOnlyThatOwnersRows_AndItsManifestDoesNotNameTheOthers()
+    {
+        using var loop = Loop(OrdersRegistry(), OrdersOf("north"));
+        await loop.RunCycleAsync(TestContext.Current.CancellationToken);
+
+        var set = PublishedSnapshot.ReadNewest(ScopedDir, ScopedName)!;
+        var table = Assert.Single(set.Tables);
+        Assert.Equal(2L, table.RowCount);
+        Assert.Equal(["first", "second"], Codes(table));
+        Assert.Equal(3L, PublishedSnapshot.ReadNewest(MainDir, MainName)!.Tables.Single().RowCount);
+        Assert.DoesNotContain("south", File.ReadAllText(Path.Combine(ScopedDir, "latest.json")), StringComparison.OrdinalIgnoreCase);
+
+        // Another owner's change is published in the main set, and writes nothing here.
+        orders["south"].Add(("south|2", "secret too", 9));
+        var other = await NextCycle(loop);
+        Assert.Equal(["Order"], other.Publish!.TablesExported);
+        Assert.Equal(SnapshotPublishStatus.SkippedNoChanges, Assert.Single(other.ScopedPublishes).Publish!.Status);
+        Assert.Equal(1, ManifestsIn(ScopedDir, ScopedName));
+
+        // Its own change arrives, a deleted row as a tombstone.
+        orders["north"].RemoveAt(0);
+        orders["north"].Add(("north|3", "third", 1));
+        await NextCycle(loop);
+        table = PublishedSnapshot.ReadNewest(ScopedDir, ScopedName)!.Tables.Single();
+        Assert.Equal((3L, 2L), (table.RowCount, LiveRows(table, ScopedDir)));
+        Assert.Equal(["first", "second", "third"], Codes(table));
+    }
+
+    private object? Query(PublishedTableManifest table, string expression, string readOption = "file_row_number = false")
+    {
+        using var connection = new DuckDB.NET.Data.DuckDBConnection("DataSource=:memory:");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT {expression} FROM read_parquet('{table.Resolve(ScopedDir).Single().Replace("'", "''")}', {readOption})";
+        return command.ExecuteScalar();
+    }
+
+    private IReadOnlyList<string> Codes(PublishedTableManifest table)
+    {
+        using var connection = new DuckDB.NET.Data.DuckDBConnection("DataSource=:memory:");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = $"""SELECT "Code" FROM read_parquet('{table.Resolve(ScopedDir).Single().Replace("'", "''")}') ORDER BY 1""";
+        using var reader = command.ExecuteReader();
+        var codes = new List<string>();
+        while (reader.Read())
+            codes.Add(reader.GetString(0));
+        return codes;
+    }
+
+    [Fact]
+    public async Task ATableWithScopes_IsRefused_UntilTheSetSaysWhichRowsItCarries()
+    {
+        void Refused(string because, SourceRegistry registry, SnapshotScopedPublish scoped) =>
+            Assert.Contains(because, Assert.Throws<SnapshotScopedPublishConfigurationException>(() => Loop(registry, scoped)).Message);
+
+        Refused("Set SourceScope", OrdersRegistry(), OrdersOf(null));
+        Refused("not both", OrdersRegistry(), OrdersOf("north", allScopes: true));
+        Refused("The set would be empty", OrdersRegistry(), OrdersOf("west"));
+        Refused("The set would be empty", OrdersRegistry(), OrdersOf("North"));
+        Refused("The set would be empty", Registry(), new() { SnapshotName = ScopedName, PublishDirectory = ScopedDir, Tables = ["Gadget"], SourceScope = "north" });
+
+        using var loop = Loop(OrdersRegistry(), OrdersOf(null, allScopes: true));
+        await loop.RunCycleAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(3L, PublishedSnapshot.ReadNewest(ScopedDir, ScopedName)!.Tables.Single().RowCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AChangeInASourceThatPublishesWhenChanged_DoesNotWaitForThePublishCadence(bool publishWhenChanged)
+    {
+        using var loop = Loop(OrdersRegistry(publishWhenChanged), TimeSpan.FromMinutes(5), store: null, OrdersOf("north"));
+        await loop.RunCycleAsync(TestContext.Current.CancellationToken);
+
+        // Read again a minute later, and nothing is new: no publish.
+        Assert.Null((await NextCycle(loop)).Publish);
+
+        orders["north"].Add(("north|3", "third", 1));
+        var changed = await NextCycle(loop);
+        Assert.Equal(publishWhenChanged ? SnapshotPublishStatus.Published : null, changed.Publish?.Status);
+        Assert.Equal(publishWhenChanged ? 3L : 2L, PublishedSnapshot.ReadNewest(ScopedDir, ScopedName)!.Tables.Single().RowCount);
+
+        // Once is enough.
+        Assert.Null((await NextCycle(loop)).Publish);
+    }
+
+    [Fact]
+    public async Task APublishThatIsDueAtOnceAndFails_IsDueAgainInTheNextCycle()
+    {
+        var main = new WatchedStore(new LocalPublishStore(MainDir));
+        using var loop = Loop(OrdersRegistry(publishWhenChanged: true), TimeSpan.FromMinutes(5), main, OrdersOf("north"));
+        await loop.RunCycleAsync(TestContext.Current.CancellationToken);
+
+        orders["north"].Add(("north|3", "third", 1));
+        main.Down = true;
+        await Assert.ThrowsAsync<IOException>(() => NextCycle(loop));
+
+        main.Down = false;
+        Assert.Equal(SnapshotPublishStatus.Published, (await NextCycle(loop)).Publish!.Status);
+        Assert.Equal(3L, PublishedSnapshot.ReadNewest(ScopedDir, ScopedName)!.Tables.Single().RowCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AMainPublishThatFailsAfterItsCommit_StillBringsTheChangeToTheScopedSet(bool atTheCommit)
+    {
+        var main = new WatchedStore(new LocalPublishStore(MainDir));
+        using var loop = Loop(OrdersRegistry(publishWhenChanged: true), TimeSpan.FromMinutes(5), main, OrdersOf("north"));
+        await loop.RunCycleAsync(TestContext.Current.CancellationToken);
+
+        orders["north"].Add(("north|3", "third", 1));
+        (main.CommitLandsButFails, main.SweepFails) = (atTheCommit, !atTheCommit);
+        await Assert.ThrowsAsync<IOException>(() => NextCycle(loop));
+        Assert.Equal((4L, 2L), (OrdersIn(MainDir, MainName), OrdersIn(ScopedDir)));
+
+        // The main set holds the change already, so this publish exports nothing.
+        Assert.Equal(SnapshotPublishStatus.SkippedNoChanges, (await NextCycle(loop)).Publish!.Status);
+        Assert.Equal(3L, OrdersIn(ScopedDir));
+    }
+
+    [Fact]
+    public async Task AScopedSetThatACycleDidNotReach_IsPublishedInTheNextOne()
+    {
+        var first = new WatchedStore(new LocalPublishStore(Path.Combine(root, "first")));
+        using var loop = Loop(OrdersRegistry(),
+            OrdersOf("south", name: "first", directory: Path.Combine(root, "first"), store: first), OrdersOf("north"));
+        await loop.RunCycleAsync(TestContext.Current.CancellationToken);
+
+        orders["north"].Add(("north|3", "third", 1));
+        using var stop = new CancellationTokenSource();
+        first.OnReady = stop.Cancel;
+        clock.Advance(TimeSpan.FromMinutes(1));
+        try { await loop.RunCycleAsync(stop.Token); }
+        catch (OperationCanceledException) { }
+        Assert.Equal((4L, 2L), (OrdersIn(MainDir, MainName), OrdersIn(ScopedDir)));
+
+        await NextCycle(loop);
+        Assert.Equal(3L, OrdersIn(ScopedDir));
+    }
+
+    [Fact]
+    public async Task AMergeThatIsRefused_DoesNotPublishAtOnce()
+    {
+        orders["south"] = [.. Enumerable.Range(0, 60).Select(n => ($"k{n}", $"c{n}", n))];
+        using var loop = Loop(OrdersRegistry(publishWhenChanged: true), TimeSpan.FromMinutes(5), store: null, OrdersOf("north"));
+        await loop.RunCycleAsync(TestContext.Current.CancellationToken);
+
+        // Now north's source brings south's rows too: the wrong connection.
+        orders["north"].AddRange(orders["south"]);
+        var cycle = await NextCycle(loop);
+        var refused = cycle.Sources.Single(run => run.SourceKey == "orders/north").Merge!;
+        Assert.Equal((SnapshotMergeStatus.AbortedMassAdoption, 60L), (refused.Status, refused.RowsRescoped));
+        Assert.Null(cycle.Publish);
+    }
+
+    [Theory]
+    [InlineData(ScopedName)]
+    [InlineData("scoped-north")]
+    public async Task APlaceThatHoldsOtherRows_IsRefusedByASetOfOneScope(string name)
+    {
+        using (var all = Loop(OrdersRegistry(), OrdersOf(null, allScopes: true)))
+            await all.RunCycleAsync(TestContext.Current.CancellationToken);
+        var before = Directory.GetFileSystemEntries(ScopedDir, "*", SearchOption.AllDirectories).Order().ToList();
+
+        var store = new WatchedStore(new LocalPublishStore(ScopedDir));
+        using var loop = Loop(OrdersRegistry(), OrdersOf("north", name: name, store: store));
+        var cycle = await loop.RunCycleAsync(TestContext.Current.CancellationToken);
+        Assert.Contains("new, empty place", Assert.Single(cycle.ScopedPublishes).Error!.Message);
+
+        // A manifest that cannot be read this time does not open the way.
+        store.ReadFails = true;
+        Assert.NotNull(Assert.Single((await NextCycle(loop)).ScopedPublishes).Error);
+
+        Assert.Contains(events, entry => entry.Level == SnapshotAgentEventLevel.Error && entry.Message.Contains("new, empty place"));
+        Assert.Equal(before, Directory.GetFileSystemEntries(ScopedDir, "*", SearchOption.AllDirectories).Order());
+    }
+
+    [Fact]
+    public async Task TheHighestChangeSequence_OfASetOfOneScope_IsThatOfItsOwnRows()
+    {
+        using var loop = Loop(OrdersRegistry(), OrdersOf("north"));
+        await loop.RunCycleAsync(TestContext.Current.CancellationToken);
+
+        // South's rows get higher numbers than north's.
+        for (var n = 2; n < 20; n++)
+            orders["south"].Add(($"south|{n}", $"more {n}", 9));
+        await NextCycle(loop);
+        orders["north"].Add(("north|3", "third", 1));
+        await NextCycle(loop);
+        orders["south"].Add(("south|20", "last", 9));
+        await NextCycle(loop);
+
+        var set = PublishedSnapshot.ReadNewest(ScopedDir, ScopedName)!;
+        var own = Convert.ToInt64(Query(set.Tables.Single(), "max(\"_ChangeSequence\")"));
+        Assert.Equal(own, set.ChangeSequenceHighWatermark);
+        Assert.True(own < PublishedSnapshot.ReadNewest(MainDir, MainName)!.ChangeSequenceHighWatermark);
+    }
+
+    [Fact]
+    public async Task AnyScopeText_SelectsExactlyItsOwnRows()
+    {
+        const string odd = "O'Brien \\ \"x\" ? $1 {0} ñ";
+        orders[odd] = [("odd|1", "odd", 1)];
+        using var loop = Loop(OrdersRegistry(), OrdersOf(odd));
+        await loop.RunCycleAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(["odd"], Codes(PublishedSnapshot.ReadNewest(ScopedDir, ScopedName)!.Tables.Single()));
+
+        foreach (var other in new[] { "", " ", "north ", "NORTH" })
+            Assert.Throws<SnapshotScopedPublishConfigurationException>(() => Loop(OrdersRegistry(), OrdersOf(other)));
+    }
+
+    [Fact]
+    public async Task ASetOfOneScope_WithNoRows_SaysSo()
+    {
+        orders["north"].Clear();
+        using var loop = Loop(OrdersRegistry(), OrdersOf("north"));
+        await loop.RunCycleAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(0L, OrdersIn(ScopedDir));
+        Assert.Contains(events, entry => entry.Level == SnapshotAgentEventLevel.Warning && entry.Message.Contains("no row has the scope 'north'"));
     }
 
     /// <summary>
