@@ -47,6 +47,15 @@ public class PartLookupService
     {
     }
 
+    /// <summary>
+    /// Looks up one part. The number is searched without its hyphens first, because people type hyphens in
+    /// numbers that are stored without them. If nothing is found, it is searched exactly as passed, because some
+    /// parts are stored with their hyphens. The result carries the number that was found.
+    /// </summary>
+    /// <remarks>
+    /// The number as passed counts only when it has a catalog record. A store can hold stock or order rows with
+    /// hyphens for parts whose catalog is stored without them, and those rows alone have no name and no price.
+    /// </remarks>
     public async Task<PartLookupDTO> LookupAsync(
         string partNumber,
         int? distributorStockLookupQuantity = null,
@@ -55,9 +64,19 @@ public class PartLookupService
         PartLookupSource? source = null,
         bool skipLogging = false)
     {
-        partNumber = partNumber?.Replace("-", "");
+        var passed = partNumber;
+        partNumber = WithoutHyphens(passed);
 
         var data = await storage.GetAggregatePartAsync(partNumber);
+
+        if (data == null && partNumber != passed)
+        {
+            partNumber = passed;
+            data = await storage.GetAggregatePartAsync(partNumber);
+
+            if (!HasCatalog(data))
+                return null;
+        }
 
         if (data == null)
             return null;
@@ -88,19 +107,29 @@ public class PartLookupService
         var requested = (partNumbers ?? [])
             .Where(x => !string.IsNullOrWhiteSpace(x))
             .Distinct(StringComparer.Ordinal)
-            .ToDictionary(x => x, x => x.Replace("-", ""), StringComparer.Ordinal);
+            .ToList();
 
-        var data = await storage.GetAggregatePartsAsync(requested.Values.Distinct(StringComparer.Ordinal));
+        // Both forms of every number in the one read; the number without hyphens wins, as in LookupAsync.
+        var data = await storage.GetAggregatePartsAsync(
+            requested.Concat(requested.Select(WithoutHyphens)).Distinct(StringComparer.Ordinal));
 
         var result = new Dictionary<string, PartLookupDTO>(StringComparer.Ordinal);
-        foreach (var pair in requested)
+        foreach (var passed in requested)
         {
-            if (data.TryGetValue(pair.Value, out var aggregate) && aggregate is not null)
-                result[pair.Key] = await BuildAsync(pair.Value, aggregate, distributorStockLookupQuantity, language, source);
+            var stripped = WithoutHyphens(passed);
+
+            if (data.TryGetValue(stripped, out var aggregate) && aggregate is not null)
+                result[passed] = await BuildAsync(stripped, aggregate, distributorStockLookupQuantity, language, source);
+            else if (data.TryGetValue(passed, out aggregate) && HasCatalog(aggregate))
+                result[passed] = await BuildAsync(passed, aggregate, distributorStockLookupQuantity, language, source);
         }
 
         return result;
     }
+
+    private static string WithoutHyphens(string partNumber) => partNumber?.Replace("-", "");
+
+    private static bool HasCatalog(PartAggregateCosmosModel data) => data?.CatalogParts?.Any(x => x is not null) == true;
 
     private async Task<PartLookupDTO> BuildAsync(
         string partNumber,

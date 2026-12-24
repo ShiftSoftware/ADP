@@ -9,8 +9,8 @@ namespace ShiftSoftware.ADP.Lookup.Services.Services;
 /// Cosmos (<see cref="CosmosPartLookupStorageService"/>, the default) and over DuckDB, which reads a
 /// read snapshot, a Hawta store or a Hawta published set.
 ///
-/// <para>A part number is matched as the lookup passes it, upper-cased: the caller strips what the
-/// lookup strips (hyphens) before it gets here.</para>
+/// <para>A part number is matched as the lookup passes it, upper-cased. The storage does not
+/// touch hyphens: the lookup asks for a number without its hyphens, and again as it was typed.</para>
 /// </summary>
 public interface IPartLookupStorageService
 {

@@ -180,7 +180,7 @@ public sealed class PartLookupStoreTests : IDisposable
 
         Assert.Equal(["P-1", "P3"], parts.Keys.Order(StringComparer.Ordinal));
         var p1 = parts["P-1"];
-        Assert.Equal("P1", p1.PartNumber);                            // hyphens stripped, as LookupAsync strips them
+        Assert.Equal("P1", p1.PartNumber);                            // typed with a hyphen, stored without
         Assert.Equal("OIL FILTER", p1.PartDescription);
         Assert.Equal(40.428571m, p1.DistributorPurchasePrice);
         var uz = p1.Prices.Single(x => x.CountryID == "3");
@@ -189,6 +189,79 @@ public sealed class PartLookupStoreTests : IDisposable
 
         var single = await service.LookupAsync("P-1", skipLogging: true);
         Assert.Equal(JsonSerializer.Serialize(single), JsonSerializer.Serialize(p1));   // the batch builds exactly what the single lookup builds
+    }
+
+    [Theory]
+    [InlineData("ZT5148-L40RCF", "ZT5148-L40RCF", "CAMERA")]      // stored with its hyphen
+    [InlineData("zt5148-l40rcf", "zt5148-l40rcf", "CAMERA")]
+    [InlineData("43512-60280", "4351260280", "DISC")]             // typed with one, stored without
+    [InlineData("4351260280", "4351260280", "DISC")]
+    [InlineData("AB-1", "AB1", "WITHOUT")]                        // both are stored: the one without hyphens wins, as always
+    [InlineData("AB1", "AB1", "WITHOUT")]
+    [InlineData("ZT5148L40RCF", null, null)]                      // stored with a hyphen, typed without: not found
+    [InlineData("90915-10009", "9091510009", "FILTER")]           // stock stored with a hyphen does not hide the catalog stored without
+    [InlineData("STOCK-ONLY", null, null)]                        // a hyphenated stock row alone is not an answer
+    [InlineData("NO-PART", null, null)]
+    public async Task Hyphens_WithoutThemFirst_ThenTheNumberAsTyped(string typed, string? foundNumber, string? description)
+    {
+        using (var connection = new DuckDBConnection($"Data Source={storePath}"))
+        {
+            connection.Open();
+            Execute(connection, """
+                INSERT INTO data.ServingCatalogPart VALUES
+                    ('1', 'ZT5148-L40RCF', '', true, 'CAMERA', 1, NULL, '[]', '[]', '[]', false, 30),
+                    ('2', '4351260280', '', true, 'DISC', 1, NULL, '[]', '[]', '[]', false, 31),
+                    ('3', 'AB-1', '', true, 'WITH', 1, NULL, '[]', '[]', '[]', false, 32),
+                    ('4', 'AB1', '', true, 'WITHOUT', 1, NULL, '[]', '[]', '[]', false, 33),
+                    ('5', '9091510009', '', true, 'FILTER', 1, NULL, '[]', '[]', '[]', false, 34);
+                INSERT INTO data.ServingStockPart VALUES
+                    ('6', '90915-10009', 'DEALER', true, 4, false, 35),
+                    ('7', 'STOCK-ONLY', 'DEALER', true, 4, false, 36);
+                """);
+        }
+
+        var options = new LookupOptions();
+        var storage = new DuckDBPartLookupStorageService(PartLookupStore.HawtaStore(storePath), options);
+        var service = new PartLookupService(partLookupCosmosService: null!, storage, services: null!, logCosmosService: null!, options);
+
+        var single = await service.LookupAsync(typed, skipLogging: true);
+        Assert.Equal(foundNumber, single?.PartNumber);
+        Assert.Equal(description, single?.PartDescription);
+
+        var many = await service.LookupManyAsync([typed]);
+        Assert.Equal(JsonSerializer.Serialize(single), JsonSerializer.Serialize(many.GetValueOrDefault(typed)));
+    }
+
+    [Fact]
+    public async Task Hyphens_CatalogFromStock_ThePartStoredWithItsHyphenIsFound()
+    {
+        // A host whose catalog comes from its stock rows (CatalogPartShouldComeFromStock).
+        var service = new PartLookupService(null!, new CatalogFromStockStorage("ZT5148-L40RCF", "CAMERA"), null!, null!, new LookupOptions());
+
+        var part = await service.LookupAsync("ZT5148-L40RCF", skipLogging: true);
+        Assert.Equal("ZT5148-L40RCF", part.PartNumber);
+        Assert.Equal("CAMERA", part.PartDescription);
+        Assert.Null(await service.LookupAsync("ZT5148L40RCF", skipLogging: true));
+    }
+
+    private sealed class CatalogFromStockStorage(string number, string name) : IPartLookupStorageService
+    {
+        public Task<PartAggregateCosmosModel> GetAggregatePartAsync(string partNumber)
+        {
+            if (partNumber != number)
+                return Task.FromResult<PartAggregateCosmosModel>(null!);
+
+            var catalog = new ShiftSoftware.ADP.Models.Part.CatalogPartModel { PartNumber = number, PartName = name };
+            return Task.FromResult(new PartAggregateCosmosModel
+            {
+                CatalogParts = [catalog],
+                StockParts = [new() { PartNumber = number, Location = "A", CatalogPart = catalog }],
+                CompanyDeadStockParts = [],
+            });
+        }
+
+        public Task<IReadOnlyDictionary<string, PartAggregateCosmosModel>> GetAggregatePartsAsync(IEnumerable<string> partNumbers) =>
+            throw new NotSupportedException();
     }
 
     private string Publish(string snapshotName)
