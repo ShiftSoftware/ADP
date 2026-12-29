@@ -2,6 +2,7 @@
 using Microsoft.Azure.Cosmos.Linq;
 using Newtonsoft.Json.Linq;
 using ShiftSoftware.ADP.Lookup.Services.Aggregate;
+using ShiftSoftware.ADP.Lookup.Services.Extensions;
 using ShiftSoftware.ADP.Models;
 using ShiftSoftware.ADP.Models.Customer;
 using ShiftSoftware.ADP.Models.Part;
@@ -117,83 +118,83 @@ public class CosmosVehicleLookupStorageService : IVehicleLookupStorageService
         var companyData = new CompanyDataAggregateModel();
 
         companyData.VehicleInspections = items.Where(x => x.ItemType.ToString() == ModelTypes.VehicleInspection)
-            .Select(x => ((JObject)x).ToObject<VehicleInspectionModel>())
+            .Select(x => ((JObject)x).ToModel<VehicleInspectionModel>())
             .Where(x => !(x?.IsDeleted ?? false) && !(x?.IsPending ?? false))
             .ToList();
 
         companyData.CampaignVinEntries = items.Where(x => x.ItemType.ToString() == ModelTypes.CampaignVinEntry)
-            .Select(x => ((JObject)x).ToObject<CampaignVinEntryModel>())
+            .Select(x => ((JObject)x).ToModel<CampaignVinEntryModel>())
             .Where(x => !(x?.IsDeleted ?? false))
             .ToList();
 
         companyData.VehicleServiceActivations = items.Where(x => x.ItemType.ToString() == ModelTypes.VehicleServiceActivation)
-            .Select(x => ((JObject)x).ToObject<VehicleServiceActivation>())
+            .Select(x => ((JObject)x).ToModel<VehicleServiceActivation>())
             .Where(x => !(x?.IsDeleted ?? false))
             .ToList();
 
         companyData.VehicleEntries = items.Where(x => x.ItemType.ToString() == ModelTypes.VehicleEntry)
-            .Select(x => ((JObject)x).ToObject<VehicleEntryModel>()).ToList();
+            .Select(x => ((JObject)x).ToModel<VehicleEntryModel>()).ToList();
 
         companyData.InitialOfficialVINs = items.Where(x => x.ItemType.ToString() == ModelTypes.InitialOfficialVIN)
-            .Select(x => ((JObject)x).ToObject<InitialOfficialVINModel>()).ToList();
+            .Select(x => ((JObject)x).ToModel<InitialOfficialVINModel>()).ToList();
 
         companyData.LaborLines = items.Where(x => x.ItemType.ToString() == ModelTypes.InvoiceLaborLine)
-            .Select(x => ((JObject)x).ToObject<OrderLaborLineModel>()).ToList();
+            .Select(x => ((JObject)x).ToModel<OrderLaborLineModel>()).ToList();
 
         companyData.PartLines = items.Where(x => x.ItemType.ToString() == ModelTypes.InvoicePartLine)
-            .Select(x => ((JObject)x).ToObject<OrderPartLineModel>()).ToList();
+            .Select(x => ((JObject)x).ToModel<OrderPartLineModel>()).ToList();
 
         companyData.SSCAffectedVINs = items.Where(x => x.ItemType.ToString() == ModelTypes.SSCAffectedVIN)
-            .Select(x => ((JObject)x).ToObject<SSCAffectedVINModel>()).ToList();
+            .Select(x => ((JObject)x).ToModel<SSCAffectedVINModel>()).ToList();
 
         companyData.WarrantyClaims = items.Where(x => x.ItemType.ToString() == ModelTypes.WarrantyClaim)
-            .Select(x => ((JObject)x).ToObject<WarrantyClaimModel>())
+            .Select(x => ((JObject)x).ToModel<WarrantyClaimModel>())
             .Where(x => !(x?.IsDeleted ?? false)).ToList();
 
         companyData.BrokerInitialVehicles = items.Where(x => x.ItemType.ToString() == ModelTypes.BrokerInitialVehicle)
-            .Select(x => ((JObject)x).ToObject<BrokerInitialVehicleModel>())
+            .Select(x => ((JObject)x).ToModel<BrokerInitialVehicleModel>())
             .Where(x => !(x?.Deleted ?? false)).ToList();
 
         companyData.BrokerInvoices = items.Where(x => x.ItemType.ToString() == ModelTypes.BrokerInvoice)
-            .Select(x => ((JObject)x).ToObject<BrokerInvoiceModel>())
+            .Select(x => ((JObject)x).ToModel<BrokerInvoiceModel>())
             .Where(x => !(x?.IsDeleted ?? false)).ToList();
 
         companyData.PaidServiceInvoices = items.Where(x => x.ItemType.ToString() == ModelTypes.PaidServiceInvoice)
-            .Select(x => ((JObject)x).ToObject<PaidServiceInvoiceModel>())
+            .Select(x => ((JObject)x).ToModel<PaidServiceInvoiceModel>())
             .Where(x => !(x?.IsDeleted ?? false)).ToList();
 
         companyData.ItemClaims = items.Where(x => x.ItemType.ToString() == ModelTypes.ItemClaim)
-            .Select(x => ((JObject)x).ToObject<ItemClaimModel>())
+            .Select(x => ((JObject)x).ToModel<ItemClaimModel>())
             .Where(x => !(x?.IsDeleted ?? false)).ToList();
 
         companyData.FreeServiceItemExcludedVINs = items.Where(x => x.ItemType.ToString() == ModelTypes.FreeServiceItemExcludedVIN)
-            .Select(x => ((JObject)x).ToObject<FreeServiceItemExcludedVINModel>())
+            .Select(x => ((JObject)x).ToModel<FreeServiceItemExcludedVINModel>())
             .Where(x => !(x?.IsDeleted ?? false)).ToList();
 
         companyData.FreeServiceItemDateShifts = items.Where(x => x.ItemType.ToString() == ModelTypes.FreeServiceItemDateShift)
-            .Select(x => ((JObject)x).ToObject<FreeServiceItemDateShiftModel>())
+            .Select(x => ((JObject)x).ToModel<FreeServiceItemDateShiftModel>())
             .Where(x => !(x?.IsDeleted ?? false)).ToList();
 
         companyData.FreeServiceItemValidityOverrides = items.Where(x => x.ItemType.ToString() == ModelTypes.FreeServiceItemValidityOverride)
-            .Select(x => ((JObject)x).ToObject<FreeServiceItemValidityOverrideModel>())
+            .Select(x => ((JObject)x).ToModel<FreeServiceItemValidityOverrideModel>())
             .Where(x => !(x?.IsDeleted ?? false)).ToList();
 
         companyData.PaintThicknessInspections = items.Where(x => x.ItemType.ToString() == ModelTypes.PaintThicknessInspection)
-            .Select(x => ((JObject)x).ToObject<PaintThicknessInspectionModel>());
+            .Select(x => ((JObject)x).ToModel<PaintThicknessInspectionModel>());
 
         companyData.WarrantyDateShifts = items.Where(x => x.ItemType.ToString() == ModelTypes.WarrantyDateShift)
-            .Select(x => ((JObject)x).ToObject<WarrantyDateShiftModel>())
+            .Select(x => ((JObject)x).ToModel<WarrantyDateShiftModel>())
             .Where(x => !(x?.IsDeleted ?? false)).ToList();
 
         companyData.Accessories = items.Where(x => x.ItemType.ToString() == ModelTypes.VehicleAccessory)
-            .Select(x => ((JObject)x).ToObject<VehicleAccessoryModel>()).ToList();
+            .Select(x => ((JObject)x).ToModel<VehicleAccessoryModel>()).ToList();
 
         companyData.ExtendedWarrantyEntries = items.Where(x => x.ItemType.ToString() == ModelTypes.ExtendedWarranty)
-            .Select(x => ((JObject)x).ToObject<ExtendedWarrantyModel>())
+            .Select(x => ((JObject)x).ToModel<ExtendedWarrantyModel>())
             .Where(x => !(x?.IsDeleted ?? false) && (x?.IsActive ?? false)).ToList();
 
         companyData.ManufacturerRecords = items.Where(x => x.ItemType.ToString() == ModelTypes.ManufacturerVehicleRecord)
-            .Select(x => ((JObject)x).ToObject<ManufacturerVehicleRecordModel>())
+            .Select(x => ((JObject)x).ToModel<ManufacturerVehicleRecordModel>())
             .Where(x => !(x?.IsDeleted ?? false)).ToList();
 
         return companyData;

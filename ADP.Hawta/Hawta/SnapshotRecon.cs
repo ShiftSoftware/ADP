@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Azure.Cosmos;
+using ShiftSoftware.ADP.Lookup.Services;
 
 namespace ShiftSoftware.ADP.Hawta;
 
@@ -665,7 +666,7 @@ public sealed class SnapshotRecon
             null => "∅",
             bool b => b ? "true" : "false",
             string s => s,
-            _ => Convert.ToDecimal(level, CultureInfo.InvariantCulture)
+            _ => DecimalConversion.ToDecimal(level, CultureInfo.InvariantCulture)
                 .ToString("0.####################", CultureInfo.InvariantCulture),
         }));
 

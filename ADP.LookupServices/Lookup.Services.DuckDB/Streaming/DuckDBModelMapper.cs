@@ -111,7 +111,7 @@ internal sealed class DuckDBModelMapper<T> where T : new()
         if (type == typeof(long))
             return (reader, ordinal) => Convert.ToInt64(reader.GetValue(ordinal), CultureInfo.InvariantCulture);
         if (type == typeof(decimal))
-            return (reader, ordinal) => Convert.ToDecimal(reader.GetValue(ordinal), CultureInfo.InvariantCulture);
+            return (reader, ordinal) => DecimalConversion.ToDecimal(reader.GetValue(ordinal), CultureInfo.InvariantCulture);
         if (type == typeof(double))
             return (reader, ordinal) => Convert.ToDouble(reader.GetValue(ordinal), CultureInfo.InvariantCulture);
         if (type == typeof(float))

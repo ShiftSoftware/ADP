@@ -2,6 +2,7 @@
 using Microsoft.Azure.Cosmos.Linq;
 using Newtonsoft.Json.Linq;
 using ShiftSoftware.ADP.Lookup.Services.DTOsAndModels.Part;
+using ShiftSoftware.ADP.Lookup.Services.Extensions;
 using ShiftSoftware.ADP.Models.Enums;
 using ShiftSoftware.ADP.Models.Part;
 using System.Collections.Generic;
@@ -47,7 +48,7 @@ public class PartLookupCosmosService(LookUpCosmosClient client, LookupOptions lo
         result.StockParts = items
             .Where(x => x.ItemType.ToString() == new StockPartModel().ItemType)
             .Select(x => ((JObject)x)
-            .ToObject<StockPartModel>())
+            .ToModel<StockPartModel>())
             .ToList();
 
         if (lookupOptions.CatalogPartShouldComeFromStock)
@@ -62,14 +63,14 @@ public class PartLookupCosmosService(LookUpCosmosClient client, LookupOptions lo
             result.CatalogParts = items
                 .Where(x => x.ItemType.ToString() == new CatalogPartModel().ItemType)
                 .Select(x => ((JObject)x)
-                .ToObject<CatalogPartModel>())
+                .ToModel<CatalogPartModel>())
                 .ToList();
         }
 
         result.CompanyDeadStockParts = items
             .Where(x => x.ItemType.ToString() == new CompanyDeadStockPartModel().ItemType)
             .Select(x => ((JObject)x)
-            .ToObject<CompanyDeadStockPartModel>())
+            .ToModel<CompanyDeadStockPartModel>())
             .ToList();
 
         return result;
@@ -108,7 +109,7 @@ public class PartLookupCosmosService(LookUpCosmosClient client, LookupOptions lo
         var stockParts = new List<StockPartModel>();
         while (iterator.HasMoreResults)
             stockParts.AddRange((await iterator.ReadNextAsync())
-                .Select(x => ((JObject)x).ToObject<StockPartModel>()));
+                .Select(x => ((JObject)x).ToModel<StockPartModel>()));
 
         return stockParts;
     }

@@ -1,5 +1,6 @@
 using Microsoft.Azure.Cosmos;
 using Newtonsoft.Json.Linq;
+using ShiftSoftware.ADP.Lookup.Services.Extensions;
 using ShiftSoftware.ADP.Menus.Generation;
 using ShiftSoftware.ADP.Models;
 using ShiftSoftware.ADP.Models.Constants;
@@ -162,7 +163,7 @@ public class ServiceMenuCosmosService : IServiceMenuLookupStorageService
     private static List<T> Select<T>(List<JObject> items, string itemType) where T : class =>
         items
             .Where(document => (string)document[nameof(IPartitionedItem.ItemType)] == itemType)
-            .Select(document => document.ToObject<T>())
+            .Select(document => document.ToModel<T>())
             .Where(document => document is not null)
             .ToList();
 }

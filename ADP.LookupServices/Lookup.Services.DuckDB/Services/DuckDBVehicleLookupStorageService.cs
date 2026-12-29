@@ -937,7 +937,7 @@ public class DuckDBVehicleLookupStorageService(global::DuckDB.NET.Data.DuckDBCon
             return Convert.ToInt64(reader.GetValue(ordinal));
 
         if (underlyingType == typeof(decimal))
-            return Convert.ToDecimal(reader.GetValue(ordinal));
+            return DecimalConversion.ToDecimal(reader.GetValue(ordinal));
 
         if (underlyingType == typeof(double))
             return Convert.ToDouble(reader.GetValue(ordinal));

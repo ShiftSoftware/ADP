@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Text.Json;
+using ShiftSoftware.ADP.Lookup.Services;
 
 namespace ShiftSoftware.ADP.Hawta;
 
@@ -441,6 +442,8 @@ public sealed class SnapshotTableDefinition<TRow> : SnapshotTableDefinition
                 ? offset
                 : new DateTimeOffset(DateTime.SpecifyKind(Convert.ToDateTime(value, CultureInfo.InvariantCulture), DateTimeKind.Utc)),
             _ when target.IsEnum => Enum.ToObject(target, value),
+            // A column created while the property was still a double stays DOUBLE.
+            _ when target == typeof(decimal) => DecimalConversion.ToDecimal(value, CultureInfo.InvariantCulture),
             _ => Convert.ChangeType(value, target, CultureInfo.InvariantCulture),
         };
 

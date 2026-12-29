@@ -163,6 +163,39 @@ public class SnapshotReconTests : IDisposable
     }
 
     [Fact]
+    public async Task ADoublePartitionKeyLevel_MatchesTheNumberInTheDocument()
+    {
+        snapshot.Merge([("KEY", "alpha", 1)]);
+
+        var family = new SnapshotReconFamily
+        {
+            Mapping = new CosmosFamilyMapping
+            {
+                Family = "Widget",
+                Database = "TestDb",
+                Container = "Widgets",
+                Map = row => new CosmosDocument
+                {
+                    Id = row.PrimaryKey,
+                    PartitionKey = [1.23d],
+                    Body = new Dictionary<string, object?> { ["Rate"] = 1.23d },
+                },
+            },
+            EnumerationSql = "SELECT * FROM c",
+            PartitionKeyPaths = ["/Rate"],
+        };
+        var actualDocuments = new List<JsonObject> { JsonNode.Parse("""{"id":"KEY","Rate":1.23}""")!.AsObject() };
+
+        var result = await new SnapshotRecon(snapshot.Store, cosmosClient: null).RunAsync(
+            new SnapshotReconOptions { Tables = [snapshot.Table], Families = [family] },
+            (_, _) => actualDocuments.ToAsyncEnumerable(),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, Assert.Single(result.Families).InSync);
+        Assert.Equal(0, result.Families[0].Orphans);
+    }
+
+    [Fact]
     public async Task APendingCoordinateMove_TracksTheOldDocument_InsteadOfCallingItAnOrphan()
     {
         snapshot.Merge([("MOVER", "old-code", 1)]);

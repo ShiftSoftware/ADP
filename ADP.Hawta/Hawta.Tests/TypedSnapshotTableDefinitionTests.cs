@@ -46,6 +46,17 @@ public sealed class TypedSnapshotTableDefinitionTests
         Assert.Equal(new DateTime(2026, 8, 6, 1, 2, 3), row.ChangedAt);
     }
 
+    [Fact]
+    public void Read_GivesADoubleColumnTheSameDecimalOnEveryRuntime()
+    {
+        // The runtime's own conversion gives 1.2299999999999999822364316060 from .NET 11.
+        var table = new SnapshotTableDefinition<ExampleRow>("Example");
+        var stored = new DirtyRow("A", DateTime.UtcNow, false, null,
+            new Dictionary<string, object?> { ["Code"] = "X", ["Quantity"] = 1.23d, ["ChangedAt"] = null });
+
+        Assert.Equal(1.23m, table.Read(stored).Quantity);
+    }
+
     private sealed class UnboundedDecimalRow
     {
         public decimal Value { get; set; }

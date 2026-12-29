@@ -27,6 +27,11 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<!-- Shared source: Hawta does not reference the lookup library. -->
+		<Compile Include="..\..\ADP.LookupServices\Lookup.Services\DecimalConversion.cs" Link="DecimalConversion.cs" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<PackageReference Include="Azure.Storage.Blobs" Version="12.30.2" />
 		<PackageReference Include="DuckDB.NET.Data.Full" Version="$(DuckDBNetVersion)" />
 		<PackageReference Include="Microsoft.Azure.Cosmos" Version="3.64.0" />
