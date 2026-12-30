@@ -35,13 +35,14 @@ public sealed class HawtaHostPlan
     public static HawtaHostPlan? Build(
         IConfiguration configuration, HawtaHostOptions options, IServiceProvider services, ILogger logger,
         Func<IHawtaEstate> estate, Func<string, string?>? environment = null) =>
-        Build(configuration, options, services, logger, estate, environment, out _);
+        Build(configuration, options, services, logger, estate, environment, out _, out _);
 
     internal static HawtaHostPlan? Build(
         IConfiguration configuration, HawtaHostOptions options, IServiceProvider services, ILogger logger,
-        Func<IHawtaEstate> estate, Func<string, string?>? environment, out IHawtaEstate? builder)
+        Func<IHawtaEstate> estate, Func<string, string?>? environment, out IHawtaEstate? builder, out InvalidOperationException? refusal)
     {
         builder = null;
+        refusal = null;
         var section = configuration.GetSection(options.Section);
         if (!section.GetValue("Enabled", false))
         {
@@ -56,6 +57,8 @@ public sealed class HawtaHostPlan
                 "{Host}:Enabled is set but no GateConnectionString is configured: refusing to run " +
                 "ungated (two instances would corrupt the publish directory). Set the gate, or " +
                 "{Host}:AllowUngated=true on a single-instance dev setup.", options.Section, options.Section);
+            refusal = new InvalidOperationException(
+                $"{options.Section} has no write gate: GateConnectionString is empty, and AllowUngated is not true.");
             return null;
         }
 
@@ -64,7 +67,28 @@ public sealed class HawtaHostPlan
 
         var context = new HawtaEstateContext { Configuration = configuration, Settings = settings, Services = services, Logger = logger };
         builder = estate();
-        return new HawtaHostPlan(context, builder, builder.Build(context));
+        var plan = new HawtaHostPlan(context, builder, builder.Build(context));
+        plan.WarnAboutOtherLimits();
+        return plan;
+    }
+
+    /// <summary>The sources that send documents.</summary>
+    internal IEnumerable<SnapshotSource> Pumping => Estate.Registry.Sources
+        .Where(source => source is { Enabled: true, ReplicationEnabled: true } && (source.Families is { Count: > 0 } || source.Destination is not null))
+        .OrderBy(source => source.Key);
+
+    // The start-up line shows the limits from the settings, and the engine uses the ones of the sources. The estate copies them.
+    private void WarnAboutOtherLimits()
+    {
+        var others = Pumping
+            .Where(source => Settings.PumpLimitsFor(source.Key) != new HawtaSourceLimits(
+                source.ReplicationBatchSize, source.ReplicationMaxInFlightRows, source.ReplicationTimeLimit))
+            .Select(source => source.Key)
+            .ToList();
+        if (others.Count > 0)
+            logger.LogWarning(
+                "{Host}: BatchSize, MaxInFlightRows and PumpOverrides from the settings do not apply to {Sources}: the estate gave " +
+                "these sources other limits.", Settings.Section.Path, string.Join(", ", others));
     }
 
     internal SnapshotAgentOptions OptionsWith(IReadOnlyList<SnapshotScopedPublish> scopedPublishes) => new()

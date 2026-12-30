@@ -47,12 +47,19 @@ public sealed class HawtaEstateContext
 /// </summary>
 public interface IHawtaEstate
 {
-    /// <summary>Called once, before anything is contacted or deleted. It must not contact a server either.</summary>
+    /// <summary>
+    /// Called once, before anything is contacted or deleted. It must not contact a server either.
+    /// <para>The engine takes the limits for sending from each source and not from the settings. So give every source that sends
+    /// its <see cref="HawtaHostSettings.PumpLimitsFor"/>. The host warns about a source with other limits.</para>
+    /// </summary>
     HawtaEstate Build(HawtaEstateContext context);
 
     /// <summary>
-    /// Called once, when the publish place answers and before anything is deleted or started. It may contact servers and wait.
-    /// An exception leaves the loop off. The write gate is not taken yet: during a release, the old process may still work.
+    /// Called when the publish place answers and before anything is deleted or started. It may contact servers and wait. After an
+    /// exception the host waits 30 seconds and calls it again, until it works, so it must be safe to call more than once. The
+    /// write gate is not taken yet: during a release, the old process may still work.
+    /// <para>The containers of the publish place, the write gate and the run log must exist before the app starts. This method is
+    /// too late to make the first one, because the host waits for it before the call.</para>
     /// </summary>
     Task PrepareAsync(HawtaEstate estate, HawtaEstateContext context, CancellationToken cancellationToken) => Task.CompletedTask;
 

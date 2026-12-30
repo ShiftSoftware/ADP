@@ -21,6 +21,9 @@ internal sealed class HawtaHostService(
     private readonly string host = options.Section;
     private SnapshotAgentLoop? loop;
 
+    /// <summary>How long the host waits before it tries a step of its start again. Tests make it shorter.</summary>
+    internal TimeSpan RetryAfter { get; set; } = TimeSpan.FromSeconds(30);
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         // Off the app's start-up path first: from here on, an exception cannot reach it.
@@ -33,14 +36,14 @@ internal sealed class HawtaHostService(
         try
         {
             status.Set(HawtaHostState.Starting);
-            if (HawtaHostPlan.Build(configuration, options, services, logger, estate, environment: null, out var builder) is { } plan)
+            if (HawtaHostPlan.Build(configuration, options, services, logger, estate, environment: null, out var builder, out var refusal) is { } plan)
             {
                 await RunAsync(plan, builder!, stop.Token);
                 status.Set(HawtaHostState.Stopped);
             }
             else
             {
-                status.Set(configuration.GetSection(options.Section).GetValue("Enabled", false) ? HawtaHostState.Failed : HawtaHostState.Off);
+                status.Set(refusal is null ? HawtaHostState.Off : HawtaHostState.Failed, refusal);
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
@@ -65,33 +68,24 @@ internal sealed class HawtaHostService(
 
         // Wait for the publish place, however long that takes. Nothing is deleted or half started yet, so this is the safe place
         // to wait. A place that cannot be reached would otherwise look like one where nothing was ever published.
-        while (true)
-        {
-            try
+        await UntilItWorksAsync(
+            () =>
             {
                 settings.PublishStore.EnsureReady();
-                break;
-            }
-            catch (Exception exception)
-            {
-                logger.LogWarning(exception,
-                    "{Host}: publish tier not reachable yet ({Destination}), retrying in 30s. " +
-                    "The agent boots only against a reachable tier; it never half-starts.",
-                    host, settings.PublishDirectory);
-                await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
-            }
-        }
+                return Task.CompletedTask;
+            },
+            exception => logger.LogWarning(exception,
+                "{Host}: publish tier not reachable yet ({Destination}), retrying in 30s. " +
+                "The agent boots only against a reachable tier; it never half-starts.",
+                host, settings.PublishDirectory),
+            stoppingToken);
 
-        try
-        {
-            await estateBuilder.PrepareAsync(plan.Estate, plan.Context, stoppingToken);
-        }
-        catch (Exception) when (stoppingToken.IsCancellationRequested)
-        {
-            // The app stops. A database client can answer that with an exception type of its own.
-        }
+        await UntilItWorksAsync(
+            () => estateBuilder.PrepareAsync(plan.Estate, plan.Context, stoppingToken),
+            exception => logger.LogError(exception,
+                "{Host}: the estate could not prepare itself, retrying in 30s. The loop has not started yet.", host),
+            stoppingToken);
 
-        stoppingToken.ThrowIfCancellationRequested();
         Wipe(settings);
 
         (loop, var scopedPublishes) = MakeLoop(
@@ -101,6 +95,7 @@ internal sealed class HawtaHostService(
                 "{Host}: the scoped publish '{SnapshotName}' is misconfigured and is switched OFF for this run. {Message}",
                 host, refused.SnapshotName, exception.Message));
 
+        status.Watch(loop);
         LogStart(plan, scopedPublishes, loop.BootId);
         estateBuilder.OnStarting(plan.Estate, plan.Context);
         status.Set(HawtaHostState.Running);
@@ -108,6 +103,30 @@ internal sealed class HawtaHostService(
         // The app's start never waits for the first cycle.
         await Task.Yield();
         await loop.RunAsync(stoppingToken);
+    }
+
+    // A step of the start that depends on a server. A short outage must not leave the loop off until a person restarts the app.
+    private async Task UntilItWorksAsync(Func<Task> step, Action<Exception> report, CancellationToken stoppingToken)
+    {
+        while (true)
+        {
+            try
+            {
+                await step();
+                stoppingToken.ThrowIfCancellationRequested();
+                status.Set(HawtaHostState.Starting);
+                return;
+            }
+            catch (Exception exception)
+            {
+                // First the stop of the app: a database client can answer it with an exception type of its own.
+                stoppingToken.ThrowIfCancellationRequested();
+                status.Set(HawtaHostState.Starting, exception);
+                report(exception);
+            }
+
+            await Task.Delay(RetryAfter, stoppingToken);
+        }
     }
 
     /// <summary>
@@ -185,9 +204,7 @@ internal sealed class HawtaHostService(
                 string.Join("; ", scopedPublishes.Select(scoped =>
                     $"'{scoped.SnapshotName}' at {scoped.PublishDirectory} with {string.Join(", ", scoped.Tables)}")));
 
-        var pumping = string.Join(", ", sources
-            .Where(source => source is { Enabled: true, ReplicationEnabled: true } && (source.Families is { Count: > 0 } || source.Destination is not null))
-            .Select(source => source.Key).Order());
+        var pumping = string.Join(", ", plan.Pumping.Select(source => source.Key));
         logger.LogInformation(
             "{Host} starting: {Sources} sources ({Enabled} enabled: {EnabledKeys}; pumping: {PumpKeys}), " +
             "write DB {WriteDb}, publish {Publish}, duckdb extensions {ExtensionDirectory}, " +

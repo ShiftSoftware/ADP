@@ -79,6 +79,14 @@ public sealed class HawtaHostSettings
     public required int MaxPumpBatchesPerCycle { get; init; }
     public required IReadOnlyDictionary<string, HawtaPumpLimits> PumpOverrides { get; init; }
 
+    /// <summary>The limits of one source: its own from <see cref="PumpOverrides"/>, and the loop's for the rest.</summary>
+    public HawtaSourceLimits PumpLimitsFor(string sourceKey)
+    {
+        var own = PumpOverrides.GetValueOrDefault(sourceKey);
+        return new(own?.BatchSize ?? BatchSize, own?.MaxInFlightRows ?? MaxInFlightRows,
+            own?.TimeLimitSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null);
+    }
+
     public required int IngestDegree { get; init; }
     public required int IngestMaxBufferedRows { get; init; }
     public required int IngestMaxPerConcurrencyGroup { get; init; }

@@ -315,6 +315,46 @@ public sealed class HostTests : IDisposable
         Assert.False(File.Exists(Path.Combine(root, "First.duckdb")));
     }
 
+    private sealed class PreparesAtTheThirdTry : Estate, IHawtaEstate
+    {
+        public static int Tries;
+        public static readonly TaskCompletionSource ThirdTry = new();
+
+        public async Task PrepareAsync(HawtaEstate estate, HawtaEstateContext context, CancellationToken cancellationToken)
+        {
+            // Also a time limit of the estate's own is only a failed try, and not a stop of the app.
+            if (++Tries < 3)
+                throw Tries == 1 ? new InvalidOperationException("The account does not answer.") : new OperationCanceledException("The time is over.");
+            await ThirdTry.Task.WaitAsync(cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task AnEstateThatCannotPrepareYet_IsAskedAgain_AndTheStatusSaysWhyItWaits()
+    {
+        using var app = App(services => services.AddHawtaHost<PreparesAtTheThirdTry>(Names("First")), Settings("First"));
+        var status = app.Services.GetRequiredService<HawtaHostStatus>();
+        Assert.Single(Hosts(app)).RetryAfter = TimeSpan.FromMilliseconds(50);
+        File.WriteAllText(Path.Combine(root, "First.duckdb.wal"), "of the last run");
+
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        await Until(() => PreparesAtTheThirdTry.Tries == 3);
+
+        Assert.Equal((HawtaHostState.Starting, "The time is over."), (status.State, status.Failure?.Message));
+        Assert.Equal((null, false), (status.BootStartedAt, status.HasCompletedAServiceableCycle));
+        Assert.True(File.Exists(Path.Combine(root, "First.duckdb.wal")) && !File.Exists(Path.Combine(root, "First.duckdb")));
+        Assert.Equal(2, log.Written.Count(line => line.Level == LogLevel.Error));
+        Assert.All(log.Written.Where(line => line.Level == LogLevel.Error),
+            line => Assert.StartsWith("First: the estate could not prepare itself", line.Message, StringComparison.Ordinal));
+
+        File.Delete(Path.Combine(root, "First.duckdb.wal"));
+        PreparesAtTheThirdTry.ThirdTry.SetResult();
+        await Until(() => status.HasCompletedAServiceableCycle);
+        Assert.Equal((HawtaHostState.Running, null), (status.State, status.Failure));
+        Assert.InRange(status.BootStartedAt!.Value, DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow);
+        await app.StopAsync(TestContext.Current.CancellationToken);
+    }
+
     /// <summary>The app's own text of an error cannot be made: the line is still written, and the app goes on.</summary>
     [Fact]
     public async Task ATextOfAnErrorThatFails_LosesNoLine_AndDoesNotStopTheApp()
@@ -389,6 +429,7 @@ public sealed class HostTests : IDisposable
         Assert.Equal((HawtaHostState.Off, null), (states["SwitchedOff"].State, states["SwitchedOff"].Failure));
         Assert.All(new[] { "Ungated", "WrongSetting", "FailingConstructor", "FailingBuild" }, name => Assert.Equal(HawtaHostState.Failed, states[name].State));
         Assert.Equal("The estate failed.", states["FailingBuild"].Failure!.Message);
+        Assert.StartsWith("Ungated has no write gate", states["Ungated"].Failure!.Message, StringComparison.Ordinal);
         await app.StopAsync(TestContext.Current.CancellationToken);
     }
 
@@ -503,6 +544,64 @@ public sealed class HostTests : IDisposable
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT value FROM limit_when_the_estate_was_asked";
         Assert.Equal("512.0 MiB", command.ExecuteScalar());
+    }
+
+    private sealed class Nowhere : IReplicationDestination
+    {
+        public string Name => "Nowhere";
+        public ValueTask<IReadOnlyList<ReplicationPlan>> PlanAsync(IReadOnlyList<DirtyRow> rows, ReplicationPlanContext context, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<ReplicationSendResult> SendAsync(DirtyRow row, ReplicationPlan plan, ReplicationSendContext context, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
+    /// <summary>Two sources that send, and one that does not. They take their limits from the settings only when it "copies".</summary>
+    private sealed class Sending(bool copies) : IHawtaEstate
+    {
+        public HawtaEstate Build(HawtaEstateContext context)
+        {
+            SnapshotSource Source(string name)
+            {
+                var from = OneSource(name, "A").Sources[0];
+                var limits = copies ? context.Settings.PumpLimitsFor(from.Key) : new HawtaSourceLimits(1000, 1, null);
+                return new SnapshotSource
+                {
+                    Key = from.Key, RecordIdentity = from.RecordIdentity, Table = from.Table, Cadence = from.Cadence, Ingest = from.Ingest,
+                    Destination = new Nowhere(), ReplicationBatchSize = limits.BatchSize, ReplicationMaxInFlightRows = limits.MaxInFlightRows,
+                    ReplicationTimeLimit = limits.TimeLimit,
+                };
+            }
+
+            return new() { Registry = new SourceRegistry([Source("Second"), Source("First"), .. OneSource("Third", "A").Sources]), Cosmos = null };
+        }
+    }
+
+    [Fact]
+    public void ASourceWithOtherLimitsThanTheSettings_IsNamedInAWarning()
+    {
+        List<string> Warnings(bool copies, params (string Key, string Value)[] values)
+        {
+            log.Written.Clear();
+            var settings = Settings("First");
+            foreach (var (key, value) in values)
+                settings[key] = value;
+            var plan = Plan(settings, () => new Sending(copies))!;
+            if (copies)
+                Assert.Equal((20, 4, TimeSpan.FromSeconds(9)), Limits(plan, "second"));
+            return [.. log.Written.Where(line => line.Level == LogLevel.Warning && line.Message.Contains("other limits", StringComparison.Ordinal)).Select(line => line.Message)];
+        }
+
+        static (int, int, TimeSpan?) Limits(HawtaHostPlan plan, string key)
+        {
+            var source = plan.Estate.Registry.Sources.Single(source => source.Key == key);
+            return (source.ReplicationBatchSize, source.ReplicationMaxInFlightRows, source.ReplicationTimeLimit);
+        }
+
+        var loop = ("First:MaxInFlightRows", "4");
+        var own = new[] { ("First:PumpOverrides:SECOND:BatchSize", "20"), ("First:PumpOverrides:SECOND:TimeLimitSeconds", "9") };
+
+        Assert.Empty(Warnings(copies: true, [loop, .. own]));
+        Assert.Contains(" do not apply to first, second: ", Assert.Single(Warnings(copies: false, [loop, .. own])));
+        Assert.Contains(" do not apply to second: ", Assert.Single(Warnings(copies: false, own)));
+        Assert.Empty(Warnings(copies: false));
     }
 
     [Fact]

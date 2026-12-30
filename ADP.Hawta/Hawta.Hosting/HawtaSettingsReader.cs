@@ -8,6 +8,12 @@ namespace ShiftSoftware.ADP.Hawta.Hosting;
 public sealed record HawtaPumpLimits(int? BatchSize = null, int? MaxInFlightRows = null, int? TimeLimitSeconds = null);
 
 /// <summary>
+/// The limits that count for one source: for its <see cref="SnapshotSource.ReplicationBatchSize"/>,
+/// <see cref="SnapshotSource.ReplicationMaxInFlightRows"/> and <see cref="SnapshotSource.ReplicationTimeLimit"/>.
+/// </summary>
+public sealed record HawtaSourceLimits(int BatchSize, int MaxInFlightRows, TimeSpan? TimeLimit);
+
+/// <summary>
 /// Reads one group of settings at a time. A part of the app that needs only one of them, such as a report that reads the
 /// published set, uses these and not <see cref="HawtaHostSettings.Read"/>: a mistake in another setting then stops the loop
 /// only. A wrong value throws an <see cref="InvalidOperationException"/> that names the setting.
