@@ -1,4 +1,8 @@
 using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
+using Azure.Storage.Blobs;
+using Azure.Storage.Blobs.Models;
 using DuckDB.NET.Data;
 using Microsoft.Azure.Cosmos;
 using Microsoft.Extensions.Configuration;
@@ -103,16 +107,114 @@ public sealed class HostTests : IDisposable
     }
 
     [Theory]
-    [InlineData("Same", "B", "b.duckdb")]
-    [InlineData("B", "SameCleanup", "b.duckdb")]
-    [InlineData("B", "BCleanup", "same.duckdb")]
-    public void TwoHosts_CannotShareASectionOrAWriteDatabase(string section, string cleanup, string file)
+    [InlineData("Same", "BCleanup", "b", "b.duckdb")]
+    [InlineData("B", "SameCleanup", "b", "b.duckdb")]
+    [InlineData("B", "BCleanup", "Same-set", "b.duckdb")]
+    [InlineData("B", "BCleanup", "b", "same.duckdb")]
+    public void TwoHosts_CannotShareAName(string section, string cleanup, string snapshot, string file)
     {
-        static HawtaHostOptions Options(string section, string cleanup, string file) =>
-            new() { Section = section, CleanupSection = cleanup, DefaultSnapshotName = section, DefaultWriteDatabaseFile = file };
-        var services = new ServiceCollection().AddHawtaHost<Estate>(Options("same", "samecleanup", "SAME.duckdb"));
+        static HawtaHostOptions Options(string section, string cleanup, string snapshot, string file) =>
+            new() { Section = section, CleanupSection = cleanup, DefaultSnapshotName = snapshot, DefaultWriteDatabaseFile = file };
+        var services = new ServiceCollection().AddHawtaHost<Estate>(Options("same", "samecleanup", "same-set", "SAME.duckdb"));
 
-        Assert.Throws<InvalidOperationException>(() => services.AddHawtaHost<SecondEstate>(Options(section, cleanup, file)));
+        Assert.Throws<InvalidOperationException>(() => services.AddHawtaHost<SecondEstate>(Options(section, cleanup, snapshot, file)));
+    }
+
+    [Fact]
+    public async Task TwoHostsWithTheSameWriteDatabaseInTheirSettings_OnlyOneRuns_AndItsDatabaseStays()
+    {
+        var second = Settings("Second");
+        second["Second:WriteDatabasePath"] = Path.Combine(root, "other", "..", "First.duckdb");
+        second["Second:WipeOnStart"] = "true";
+        var first = Settings("First");
+        first["First:WipeOnStart"] = "true";
+        using var app = App(services => services.AddHawtaHost<Estate>(Names("First")).AddHawtaHost<SecondEstate>(Names("Second")), first, second);
+
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        var until = DateTime.UtcNow.AddSeconds(30);
+        while (Hosts(app).All(host => host.ExecuteTask is not { IsCompleted: true }) && DateTime.UtcNow < until)
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+
+        Assert.Single(Hosts(app), host => host.ExecuteTask is { IsCompleted: true });
+        Assert.Single(log.Written, line => line.Level >= LogLevel.Error);
+        Assert.DoesNotContain(log.Written, line => line.Message.Contains("deleting the previous write DB", StringComparison.Ordinal));
+        await app.StopAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public void ARefusedPlace_IsNamedWithoutItsConnectionString()
+    {
+        const string secret = "UseDevelopmentStorage=true";
+        HawtaHostSettings Read(string name)
+        {
+            var settings = Settings(name);
+            settings[$"{name}:GateConnectionString"] = secret;
+            settings[$"{name}:SnapshotName"] = "shared";
+            return Plan(settings, () => new Estate(), section: name)!.Settings;
+        }
+
+        var places = new HawtaPlacesInUse();
+        places.Take("First", Read("First"));
+        var refused = Assert.Throws<InvalidOperationException>(() => places.Take("Second", Read("Second")));
+
+        Assert.StartsWith("Second and First have the same write gate (hawta-write-gate/shared).", refused.Message);
+        Assert.DoesNotContain(secret, refused.Message);
+    }
+
+    /// <summary>
+    /// With a real gate blob in the storage emulator. The second app must not wait: a gate that was not handed back is taken
+    /// over only after five minutes.
+    /// </summary>
+    [Fact]
+    public async Task WhenTheAppStops_TheGateIsHandedBack_AndTheNextAppStartsAtOnce()
+    {
+        const string storage = "UseDevelopmentStorage=true";
+        Assert.SkipUnless(await EmulatorAnswersAsync(), "The storage emulator (Azurite) does not run on this machine.");
+        var gates = new BlobContainerClient(storage, "hawta-write-gate");
+        await gates.CreateIfNotExistsAsync(cancellationToken: TestContext.Current.CancellationToken);
+        var name = $"hosting-test-{Guid.NewGuid():N}";
+        try
+        {
+            for (var start = 1; start <= 2; start++)
+            {
+                var settings = Settings("First");
+                settings.Remove("First:AllowUngated");
+                settings["First:GateConnectionString"] = storage;
+                settings["First:KeepGate"] = "true";
+                settings["First:SnapshotName"] = name;
+                settings["First:PublishDirectory"] = Path.Combine(root, $"start-{start}", "First-published");
+                settings["First:WriteDatabasePath"] = Path.Combine(root, $"start-{start}", "First.duckdb");
+                using var app = App(services => services.AddHawtaHost<Estate>(Names("First")), settings);
+
+                await app.StartAsync(TestContext.Current.CancellationToken);
+                await Published("First", Path.Combine($"start-{start}", "First-published"), name);
+                await app.StopAsync(TestContext.Current.CancellationToken);
+            }
+
+            // Only a holder that handed the gate back leaves this state, and a lease that nobody holds.
+            var marker = Assert.Single(gates.GetBlobs(BlobTraits.None, BlobStates.None, name, TestContext.Current.CancellationToken).ToList());
+            Assert.Equal(LeaseState.Available, marker.Properties.LeaseState);
+            Assert.DoesNotContain(log.Written, line => line.Level >= LogLevel.Error);
+        }
+        finally
+        {
+            await gates.DeleteBlobIfExistsAsync(name, cancellationToken: CancellationToken.None);
+        }
+    }
+
+    private static async Task<bool> EmulatorAnswersAsync()
+    {
+        using var client = new TcpClient();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        try
+        {
+            await client.ConnectAsync(IPAddress.Loopback, 10000, limit.Token);
+            return true;
+        }
+        catch (Exception exception) when (exception is SocketException or OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     private sealed class FailingConstructor : IHawtaEstate
@@ -333,9 +435,9 @@ public sealed class HostTests : IDisposable
         [$"{name}:PublishDirectory"] = Path.Combine(root, name + "-published"),
     };
 
-    private HawtaHostPlan? Plan(Dictionary<string, string?> settings, Func<IHawtaEstate> estate, IServiceProvider? services = null) =>
+    private HawtaHostPlan? Plan(Dictionary<string, string?> settings, Func<IHawtaEstate> estate, IServiceProvider? services = null, string section = "First") =>
         HawtaHostPlan.Build(
-            new ConfigurationBuilder().AddInMemoryCollection(settings).Build(), Names("First"),
+            new ConfigurationBuilder().AddInMemoryCollection(settings).Build(), Names(section),
             services ?? new ServiceCollection().BuildServiceProvider(), log, estate, _ => null);
 
     private IHost App(Action<IServiceCollection> add, params Dictionary<string, string?>[] settings)
@@ -350,12 +452,12 @@ public sealed class HostTests : IDisposable
 
     private static List<HawtaHostService> Hosts(IHost app) => [.. app.Services.GetServices<IHostedService>().OfType<HawtaHostService>()];
 
-    private async Task Published(string name)
+    private async Task Published(string name, string? folder = null, string? snapshot = null)
     {
-        var place = Path.Combine(root, name + "-published");
+        var place = Path.Combine(root, folder ?? name + "-published");
         var until = DateTime.UtcNow.AddSeconds(30);
         PublishedSnapshot? published = null;
-        while (!Directory.Exists(place) || (published = PublishedSnapshot.ReadNewest(place, name.ToLowerInvariant())) is null)
+        while (!Directory.Exists(place) || (published = PublishedSnapshot.ReadNewest(place, snapshot ?? name.ToLowerInvariant())) is null)
         {
             Assert.True(DateTime.UtcNow < until, "Nothing was published. " + string.Join(" | ", log.Written.Select(line => line.Message)));
             await Task.Delay(50, TestContext.Current.CancellationToken);

@@ -97,7 +97,7 @@ public static partial class HawtaSettingsReader
         && ReadWriteGate(section, gateName, forTheLoop: true)?.TakeOverAfter is not null;
 
     /// <summary>How often old published files are deleted, and how old they must be, from <see cref="HawtaHostOptions.CleanupSection"/>.</summary>
-    public static (TimeSpan Cadence, TimeSpan MinimumAge) ReadCleanup(IConfigurationSection cleanupSection)
+    public static HawtaCleanupSettings ReadCleanup(IConfigurationSection cleanupSection)
     {
         var minimumAgeMinutes = cleanupSection.GetValue("MinimumAgeMinutes", 45);
         if (minimumAgeMinutes < 1)
@@ -110,7 +110,7 @@ public static partial class HawtaSettingsReader
         if (cadenceMinutes < 1)
             throw new InvalidOperationException($"{cleanupSection.Path}:CadenceMinutes must be at least 1.");
 
-        return (TimeSpan.FromMinutes(cadenceMinutes), TimeSpan.FromMinutes(minimumAgeMinutes));
+        return new(TimeSpan.FromMinutes(cadenceMinutes), TimeSpan.FromMinutes(minimumAgeMinutes));
     }
 
     /// <summary>
@@ -186,7 +186,7 @@ public static partial class HawtaSettingsReader
         if (section.GetValue<string?>("DuckDbExtensionDirectory", null) is { } configured)
             return string.IsNullOrWhiteSpace(configured) ? null : configured;
 
-        if (string.IsNullOrEmpty((environment ?? Environment.GetEnvironmentVariable)(AppServiceInstance)))
+        if (!IsAppService(environment))
             return null;
 
         // Not LocalApplicationData: on App Service Linux that is under HOME, which is the shared folder.
@@ -304,6 +304,9 @@ public static partial class HawtaSettingsReader
     }
 
     // Only App Service sets this. HOME is no sign of it: developers' machines set it too.
+    internal static bool IsAppService(Func<string, string?>? environment) =>
+        !string.IsNullOrEmpty((environment ?? Environment.GetEnvironmentVariable)(AppServiceInstance));
+
     private const string AppServiceInstance = "WEBSITE_INSTANCE_ID";
 
     [GeneratedRegex(@"^\s*\d+(\.\d+)?\s*(KB|MB|GB|TB|KiB|MiB|GiB|TiB)\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

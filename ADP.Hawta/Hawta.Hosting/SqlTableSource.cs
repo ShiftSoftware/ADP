@@ -15,7 +15,7 @@ public sealed class SourceOffsetDateTimeAttribute : Attribute;
 /// so the two cannot differ. It names every column and never uses <c>*</c>, which would leave out hidden columns and take in
 /// new ones without anyone's decision.
 /// </summary>
-public sealed record SqlTableSource
+public sealed class SqlTableSource
 {
     private SqlTableSource()
     {

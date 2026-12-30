@@ -8,7 +8,7 @@
 	     another one:
 
 	       <HawtaShipDuckDbExtension>true</HawtaShipDuckDbExtension>
-	       <DuckDbExtensionPlatform>windows_amd64</DuckDbExtensionPlatform>
+	       <HawtaDuckDbExtensionPlatform>windows_amd64</HawtaDuckDbExtensionPlatform>
 
 	     A library cannot do this for the app: a file that a referenced project adds while it builds is not published. With
 	     a project reference to Hawta.Hosting, import this file by its path, because only a package brings it by itself.
@@ -27,8 +27,11 @@
 Directory.CreateDirectory(Path.GetDirectoryName(Destination));
 using (var input = File.OpenRead(Source))
 using (var gzip = new GZipStream(input, CompressionMode.Decompress))
-using (var output = File.Create(Destination))
+using (var output = File.Create(Destination + ".part"))
     gzip.CopyTo(output);
+// Only a whole file gets the name that later builds look for.
+File.Delete(Destination);
+File.Move(Destination + ".part", Destination);
 ]]></Code>
 		</Task>
 	</UsingTask>
@@ -42,17 +45,17 @@ using (var output = File.Create(Destination))
 		</ItemGroup>
 		<PropertyGroup>
 			<_HawtaDuckDbPackageVersion>%(_HawtaDuckDbPackage.NuGetPackageVersion)</_HawtaDuckDbPackageVersion>
-			<DuckDbVersion Condition="'$(DuckDbVersion)' == '' and '$(_HawtaDuckDbPackageVersion)' != ''">v$([System.Text.RegularExpressions.Regex]::Match('$(_HawtaDuckDbPackageVersion)', '^\d+\.\d+\.\d+').Value)</DuckDbVersion>
+			<HawtaDuckDbVersion Condition="'$(HawtaDuckDbVersion)' == '' and '$(_HawtaDuckDbPackageVersion)' != ''">v$([System.Text.RegularExpressions.Regex]::Match('$(_HawtaDuckDbPackageVersion)', '^\d+\.\d+\.\d+').Value)</HawtaDuckDbVersion>
 		</PropertyGroup>
-		<Error Condition="'$(DuckDbVersion)' == ''" Text="HawtaShipDuckDbExtension: this project gets no DuckDB.NET.Data.Full package, so the version of the extension is not known. Set DuckDbVersion, for example v2.0.1." />
-		<Error Condition="'$(DuckDbExtensionPlatform)' == ''" Text="HawtaShipDuckDbExtension: set DuckDbExtensionPlatform to the platform that the app runs on, for example windows_amd64 or linux_amd64." />
+		<Error Condition="'$(HawtaDuckDbVersion)' == ''" Text="HawtaShipDuckDbExtension: this project gets no DuckDB.NET.Data.Full package, so the version of the extension is not known. Set HawtaDuckDbVersion, for example v2.0.1." />
+		<Error Condition="'$(HawtaDuckDbExtensionPlatform)' == ''" Text="HawtaShipDuckDbExtension: set HawtaDuckDbExtensionPlatform to the platform that the app runs on, for example windows_amd64 or linux_amd64." />
 		<PropertyGroup>
-			<_HawtaExtensionPath>duckdb-extensions/$(DuckDbVersion)/$(DuckDbExtensionPlatform)</_HawtaExtensionPath>
+			<_HawtaExtensionPath>duckdb-extensions/$(HawtaDuckDbVersion)/$(HawtaDuckDbExtensionPlatform)</_HawtaExtensionPath>
 			<_HawtaExtensionFolder>$(BaseIntermediateOutputPath)$(_HawtaExtensionPath)</_HawtaExtensionFolder>
 			<_HawtaExtensionFile>$(_HawtaExtensionFolder)/azure.duckdb_extension</_HawtaExtensionFile>
 		</PropertyGroup>
 		<DownloadFile
-			SourceUrl="https://extensions.duckdb.org/$(DuckDbVersion)/$(DuckDbExtensionPlatform)/azure.duckdb_extension.gz"
+			SourceUrl="https://extensions.duckdb.org/$(HawtaDuckDbVersion)/$(HawtaDuckDbExtensionPlatform)/azure.duckdb_extension.gz"
 			DestinationFolder="$(_HawtaExtensionFolder)"
 			DestinationFileName="azure.duckdb_extension.gz"
 			Retries="3"

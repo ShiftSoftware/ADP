@@ -10,12 +10,11 @@ namespace ShiftSoftware.ADP.Hawta.Hosting;
 /// <param name="Reason">Says which condition failed, or that both passed. It is always logged.</param>
 internal sealed record WipeOnStart(bool Wipe, string Reason)
 {
-    public static WipeOnStart Read(IConfigurationSection section, string writeDatabasePath, IReadOnlyList<string>? localRoots = null)
+    public static WipeOnStart Read(IConfigurationSection section, string writeDatabasePath, IReadOnlyList<string> roots)
     {
         if (!section.GetValue("WipeOnStart", false))
             return new(false, $"{section.Path}:WipeOnStart is absent or false, and it defaults to false (gate 1: the wipe is opt-in per deployment)");
 
-        var roots = localRoots ?? LocalRoots();
         if (!roots.Any(root => IsUnder(writeDatabasePath, root)))
             return new(false,
                 $"{section.Path}:WipeOnStart is true but the path is OUTSIDE instance-local disk " +
@@ -26,12 +25,22 @@ internal sealed record WipeOnStart(bool Wipe, string Reason)
         return new(true, $"{section.Path}:WipeOnStart is true and the path is instance-local: both gates passed");
     }
 
-    /// <summary>The folders that end with the machine, so nobody can be keeping data there.</summary>
-    internal static IReadOnlyList<string> LocalRoots() => [LocalData, Path.GetTempPath()];
+    /// <summary>
+    /// The folders that end with the machine, so nobody can be keeping data there. The first one is where the host puts the
+    /// write database by itself.
+    /// </summary>
+    /// <param name="homeIsShared">On App Service Linux the data folder is under HOME, and all machines of the app share that.</param>
+    internal static IReadOnlyList<string> LocalRoots(bool homeIsShared)
+    {
+        if (homeIsShared)
+            return [Path.GetTempPath()];
 
-    /// <summary>Not verified: on Linux the folder may not exist yet, and the answer would be an empty text.</summary>
-    internal static string LocalData { get; } = Environment.GetFolderPath(
-        Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
+        var data = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        // On Linux the answer is empty while the folder does not exist yet.
+        if (data.Length == 0)
+            data = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
+        return [data, Path.GetTempPath()];
+    }
 
     private static bool IsUnder(string path, string root)
     {

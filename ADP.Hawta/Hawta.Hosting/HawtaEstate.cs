@@ -26,6 +26,10 @@ public sealed class HawtaEstate
 /// <summary>What the host gives to <see cref="IHawtaEstate.Build"/>.</summary>
 public sealed class HawtaEstateContext
 {
+    internal HawtaEstateContext()
+    {
+    }
+
     public required IConfiguration Configuration { get; init; }
 
     /// <summary>The loop's settings, read and checked.</summary>
@@ -39,6 +43,7 @@ public sealed class HawtaEstateContext
 /// <summary>
 /// Builds the estate of one host. The class is created when the loop starts, with its constructor arguments from the app's
 /// services. An exception from it is logged and leaves the loop off. The app itself goes on.
+/// <para>It lives as long as the app and the host never disposes it. A scoped service needs a scope of the estate's own.</para>
 /// </summary>
 public interface IHawtaEstate
 {

@@ -141,8 +141,9 @@ public sealed class HawtaHostSettings
 
         var publishStore = HawtaSettingsReader.ReadPublishStore(
             section, options.DefaultPublishDirectory?.Invoke(configuration), out var publishDirectory);
+        var localRoots = WipeOnStart.LocalRoots(OperatingSystem.IsLinux() && HawtaSettingsReader.IsAppService(environment));
         var writeDatabasePath = section.GetValue<string?>("WriteDatabasePath", null)
-            ?? Path.Combine(WipeOnStart.LocalData, "hawta", options.DefaultWriteDatabaseFile);
+            ?? Path.Combine(localRoots[0], "hawta", options.DefaultWriteDatabaseFile);
         var memoryLimit = HawtaSettingsReader.ReadMemoryLimit(section);
         notices.Add(new(LogLevel.Information, $"{section.Path} DuckDB memory limit: {memoryLimit ?? "<DuckDB default, 80% of RAM>"}."));
 
@@ -171,7 +172,7 @@ public sealed class HawtaHostSettings
             SnapshotName = snapshotName,
             DryRun = section.GetValue("DryRun", true),
             WriteDatabasePath = writeDatabasePath,
-            WipeOnStart = WipeOnStart.Read(section, writeDatabasePath),
+            WipeOnStart = WipeOnStart.Read(section, writeDatabasePath, localRoots),
             MemoryLimit = memoryLimit,
             ExtensionDirectory = HawtaSettingsReader.ReadExtensionDirectory(section, environment),
             ShippedExtensionDirectories = HawtaSettingsReader.ReadShippedExtensionDirectories(),
@@ -196,8 +197,11 @@ public sealed class HawtaHostSettings
         };
     }
 
-    private static readonly (TimeSpan Cadence, TimeSpan MinimumAge) DefaultCleanup = (TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(45));
+    private static readonly HawtaCleanupSettings DefaultCleanup = new(TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(45));
 }
+
+/// <summary>How often old published files are deleted, and how old they must be.</summary>
+public sealed record HawtaCleanupSettings(TimeSpan Cadence, TimeSpan MinimumAge);
 
 /// <summary>One message about the settings, for the log.</summary>
 public sealed record HawtaSettingsNotice(LogLevel Level, string Message, Exception? Exception = null);

@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -17,19 +18,21 @@ public static class HawtaHostServiceCollectionExtensions
         foreach (var other in services.Select(service => service.IsKeyedService ? null : service.ImplementationInstance).OfType<HawtaHostOptions>())
         {
             if (Same(other.Section, options.Section) || Same(other.CleanupSection, options.CleanupSection)
-                || Same(other.DefaultWriteDatabaseFile, options.DefaultWriteDatabaseFile))
+                || Same(other.DefaultSnapshotName, options.DefaultSnapshotName) || Same(other.DefaultWriteDatabaseFile, options.DefaultWriteDatabaseFile))
                 throw new InvalidOperationException(
-                    $"Two Hawta hosts ('{other.Section}' and '{options.Section}') share a settings section, a cleanup section or a " +
-                    "write database file. Each host needs its own.");
+                    $"Two Hawta hosts ('{other.Section}' and '{options.Section}') share a settings section, a cleanup section, a " +
+                    "snapshot name or a write database file. Each host needs its own.");
         }
 
         services.AddSingleton(options);
+        services.TryAddSingleton<HawtaPlacesInUse>();
         // Not AddHostedService: it adds one service type only once, so a second host would be left out without an error.
         services.AddSingleton<IHostedService>(provider => new HawtaHostService(
             provider.GetRequiredService<IConfiguration>(),
             options,
             provider,
             provider.GetRequiredService<IHostApplicationLifetime>(),
+            provider.GetRequiredService<HawtaPlacesInUse>(),
             provider.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(TEstate).FullName!),
             () => ActivatorUtilities.CreateInstance<TEstate>(provider)));
         return services;

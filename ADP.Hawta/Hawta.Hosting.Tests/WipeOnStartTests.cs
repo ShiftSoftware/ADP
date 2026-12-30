@@ -7,13 +7,13 @@ namespace ShiftSoftware.ADP.Hawta.Hosting.Tests;
 public sealed class WipeOnStartTests
 {
     private static readonly string Local = Path.Combine(Path.GetTempPath(), "hawta-wipe-tests", "write.duckdb");
-    private static readonly string AppData = WipeOnStart.LocalData;
+    private static readonly string AppData = WipeOnStart.LocalRoots(homeIsShared: false)[0];
 
-    private static WipeOnStart Wipe(string? setting, string path) => WipeOnStart.Read(
+    private static WipeOnStart Wipe(string? setting, string path, bool homeIsShared = false) => WipeOnStart.Read(
         new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["Agent:WipeOnStart"] = setting })
             .Build().GetSection("Agent"),
-        path);
+        path, WipeOnStart.LocalRoots(homeIsShared));
 
     [Fact]
     public void WithoutTheSetting_NothingIsDeleted()
@@ -50,6 +50,14 @@ public sealed class WipeOnStartTests
             Assert.False(refused.Wipe, path);
             Assert.Contains("OUTSIDE instance-local disk", refused.Reason);
         });
+    }
+
+    [Fact]
+    public void WhereMachinesShareTheHomeFolder_OnlyTheTemporaryFolderIsTheMachinesOwn()
+    {
+        Assert.False(Wipe("true", Path.Combine(AppData, "hawta", "write.duckdb"), homeIsShared: true).Wipe);
+        Assert.True(Wipe("true", Local, homeIsShared: true).Wipe);
+        Assert.Equal([Path.GetTempPath()], WipeOnStart.LocalRoots(homeIsShared: true));
     }
 
     [Fact]

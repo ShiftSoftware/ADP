@@ -101,8 +101,8 @@ public sealed class SettingsReaderTests
     [Fact]
     public void TheCleanup_HasCarefulDefaults_AndRefusesToDeleteAPublishInProgress()
     {
-        Assert.Equal((TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(45)), HawtaSettingsReader.ReadCleanup(Agent()));
-        Assert.Equal((TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(60)),
+        Assert.Equal(new HawtaCleanupSettings(TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(45)), HawtaSettingsReader.ReadCleanup(Agent()));
+        Assert.Equal(new HawtaCleanupSettings(TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(60)),
             HawtaSettingsReader.ReadCleanup(Agent(("CadenceMinutes", "10"), ("MinimumAgeMinutes", "60"))));
         Assert.Contains("MinimumAgeMinutes", Refusal(() => HawtaSettingsReader.ReadCleanup(Agent(("MinimumAgeMinutes", "0")))));
         Assert.Contains("CadenceMinutes", Refusal(() => HawtaSettingsReader.ReadCleanup(Agent(("CadenceMinutes", "0")))));

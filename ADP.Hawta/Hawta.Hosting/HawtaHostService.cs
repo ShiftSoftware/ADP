@@ -13,6 +13,7 @@ internal sealed class HawtaHostService(
     HawtaHostOptions options,
     IServiceProvider services,
     IHostApplicationLifetime lifetime,
+    HawtaPlacesInUse places,
     ILogger logger,
     Func<IHawtaEstate> estate) : BackgroundService
 {
@@ -48,6 +49,7 @@ internal sealed class HawtaHostService(
     private async Task RunAsync(HawtaHostPlan plan, IHawtaEstate estateBuilder, CancellationToken stoppingToken)
     {
         var settings = plan.Settings;
+        places.Take(host, settings);
         Directory.CreateDirectory(Path.GetDirectoryName(settings.WriteDatabasePath)!);
 
         // Wait for the publish place, however long that takes. Nothing is deleted or half started yet, so this is the safe place
