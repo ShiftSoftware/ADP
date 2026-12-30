@@ -289,6 +289,52 @@ public sealed class HostTests : IDisposable
         public void OnEvent(SnapshotAgentEvent agentEvent) => estate.OnEvent(agentEvent);
     }
 
+    private sealed class StoppedInPrepare : Estate, IHawtaEstate
+    {
+        public static readonly TaskCompletionSource Waits = new();
+
+        // A database client can answer a stop with an exception type of its own.
+        public async Task PrepareAsync(HawtaEstate estate, HawtaEstateContext context, CancellationToken cancellationToken)
+        {
+            Waits.TrySetResult();
+            try { await Task.Delay(Timeout.Infinite, cancellationToken); }
+            catch (OperationCanceledException) { throw new InvalidOperationException("The command was cancelled."); }
+        }
+    }
+
+    [Fact]
+    public async Task AStopWhileTheEstatePrepares_IsNoError_AndNothingStarts()
+    {
+        using var app = App(services => services.AddHawtaHost<StoppedInPrepare>(Names("First")), Settings("First"));
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        await StoppedInPrepare.Waits.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await app.StopAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(HawtaHostState.Stopped, app.Services.GetRequiredService<HawtaHostStatus>().State);
+        Assert.DoesNotContain(log.Written, line => line.Level >= LogLevel.Error);
+        Assert.False(File.Exists(Path.Combine(root, "First.duckdb")));
+    }
+
+    /// <summary>The app's own text of an error cannot be made: the line is still written, and the app goes on.</summary>
+    [Fact]
+    public async Task ATextOfAnErrorThatFails_LosesNoLine_AndDoesNotStopTheApp()
+    {
+        var names = new HawtaHostOptions
+        {
+            Section = "First", CleanupSection = "FirstCleanup", DefaultSnapshotName = "first", DefaultWriteDatabaseFile = "First.duckdb",
+            DescribeException = exception => exception.InnerException!.Message,
+        };
+        using var app = App(services => services.AddHawtaHost<FailingBuild>(names), Settings("First"));
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        await Task.WhenAll(Hosts(app).Select(service => service.ExecuteTask!)).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+        Assert.False(app.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.IsCancellationRequested);
+        var error = Assert.Single(log.Written, line => line.Level == LogLevel.Error);
+        Assert.StartsWith("First failed to start and is staying DARK", error.Message, StringComparison.Ordinal);
+        Assert.EndsWith("InvalidOperationException (its text could not be made: NullReferenceException)", error.Message, StringComparison.Ordinal);
+        await app.StopAsync(TestContext.Current.CancellationToken);
+    }
+
     private static async Task Until(Func<bool> condition)
     {
         var until = DateTime.UtcNow.AddSeconds(30);

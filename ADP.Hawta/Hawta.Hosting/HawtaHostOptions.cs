@@ -26,6 +26,8 @@ public sealed class HawtaHostOptions
     /// <summary>
     /// Makes the text of an exception for the log, in place of the whole exception. For sources with personal data: the
     /// message of a database error can hold a row of the source. The run log is not changed by this: it still has the message.
+    /// It replaces the text of every error, also of a wrong setting: <see cref="HawtaHostStatus.Failure"/> has that one whole.
+    /// It covers only what the host and the loop log: what the estate logs itself is the estate's own.
     /// </summary>
     public Func<Exception, string>? DescribeException { get; init; }
 

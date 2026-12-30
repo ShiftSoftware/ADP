@@ -1874,8 +1874,8 @@ public sealed class SnapshotAgentLoop : IDisposable
             {
                 runs.Add(new SnapshotAgentScopedPublishRun(scoped.SnapshotName, Publish: null, exception));
                 Emit(SnapshotAgentEventLevel.Error,
-                    $"Scoped publish '{scoped.SnapshotName}' failed and is tried again at the next publish: " +
-                    $"{exception.Message} The main published set and this cycle are not affected.",
+                    $"Scoped publish '{scoped.SnapshotName}' failed and is tried again at the next publish. " +
+                    "The main published set and this cycle are not affected.",
                     exception: exception);
             }
         }

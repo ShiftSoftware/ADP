@@ -82,7 +82,16 @@ internal sealed class HawtaHostService(
             }
         }
 
-        await estateBuilder.PrepareAsync(plan.Estate, plan.Context, stoppingToken);
+        try
+        {
+            await estateBuilder.PrepareAsync(plan.Estate, plan.Context, stoppingToken);
+        }
+        catch (Exception) when (stoppingToken.IsCancellationRequested)
+        {
+            // The app stops. A database client can answer that with an exception type of its own.
+        }
+
+        stoppingToken.ThrowIfCancellationRequested();
         Wipe(settings);
 
         (loop, var scopedPublishes) = MakeLoop(

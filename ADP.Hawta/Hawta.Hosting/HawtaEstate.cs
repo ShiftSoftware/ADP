@@ -52,7 +52,7 @@ public interface IHawtaEstate
 
     /// <summary>
     /// Called once, when the publish place answers and before anything is deleted or started. It may contact servers and wait.
-    /// An exception leaves the loop off.
+    /// An exception leaves the loop off. The write gate is not taken yet: during a release, the old process may still work.
     /// </summary>
     Task PrepareAsync(HawtaEstate estate, HawtaEstateContext context, CancellationToken cancellationToken) => Task.CompletedTask;
 
