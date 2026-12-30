@@ -668,7 +668,8 @@ public sealed class ScopedPublishTests : IDisposable
         store.ReadFails = true;
         Assert.NotNull(Assert.Single((await NextCycle(loop)).ScopedPublishes).Error);
 
-        Assert.Contains(events, entry => entry.Level == SnapshotAgentEventLevel.Error && entry.Message.Contains("new, empty place"));
+        Assert.Contains(events, entry => entry.Level == SnapshotAgentEventLevel.Error && entry.Exception!.Message.Contains("new, empty place"));
+        Assert.DoesNotContain(events, entry => entry.Message.Contains("new, empty place"));
         Assert.Equal(before, Directory.GetFileSystemEntries(ScopedDir, "*", SearchOption.AllDirectories).Order());
     }
 
