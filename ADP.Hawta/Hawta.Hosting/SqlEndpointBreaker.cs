@@ -70,7 +70,7 @@ public sealed class SqlEndpointBreaker
     }
 
     /// <summary>
-    /// The connection for a source's reader. It is already open: so an error from here means that the server did not answer,
+    /// The connection for a source's reader. It is already open: so an error from here is about the server or the connection string,
     /// and an error in the query later never pauses the server's other sources.
     /// </summary>
     public Func<DbConnection> Connect(string endpoint, string connectionString) => () => Open(endpoint, connectionString);
