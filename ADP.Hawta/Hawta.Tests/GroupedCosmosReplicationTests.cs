@@ -82,6 +82,21 @@ public sealed class GroupedCosmosReplicationTests : IDisposable
     }
 
     [Fact]
+    public async Task AGroupWhoseIdHasASlash_StopsAlone_BeforeAnythingIsSent()
+    {
+        Merge(Row("265/65 R17", 1, "tire", null), Row("B", 1, "b-first", null));
+        var transport = new FakeTransport();
+
+        var result = await new CosmosSnapshotReplicator(new SnapshotReplicationStateStore(store), transport).RunOnceAsync(
+            Options(Family(new ConcurrentQueue<string>()), batchSize: 10, maxInFlight: 2),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal((1, 1), (result.Upserted, result.Failed));
+        Assert.Equal(["B"], transport.Upserted);
+        Assert.Equal(1, transport.Calls);
+    }
+
+    [Fact]
     public async Task OnlyAffectedGroup_IsRecomputed_AndCanonicalNoChangeSkipsCosmos()
     {
         var rows = new[]

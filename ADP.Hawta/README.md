@@ -12,6 +12,13 @@ of its own, so the history can be read outside the process, and it prunes the
 copied rows of earlier days out of its write database once a day; see
 `SnapshotRunLog`.
 
+**Document ids.** Cosmos stores a document whose id has a `/`, `\`, `?` or `#`, but a delete, a read or a patch that
+names it by that id can fail. With `/` it always does. So the pump does not write such a document: the row stops with
+an error, and the other rows go on. For an id with text from a source, such as a part number, use
+`CosmosDocumentId.From(text)` in the mapping. It puts a `|` for each of these characters. Code that reads the document
+by its id must use the same function. A document that already has a `/` in its id stays until it is deleted in another
+way, for example by a stored procedure that deletes by the document's `_self` link.
+
 - [Engineering Explorer](Explorer/README.md): an interactive overview, eight
   mechanisms and thirty illustrative scenarios with public source evidence and
   editable change briefs. Run locally without building the .NET library.
