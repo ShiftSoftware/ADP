@@ -13,7 +13,9 @@ internal sealed class HawtaPlacesInUse
     public void Take(string host, HawtaHostSettings settings)
     {
         Take(host, "write database", settings.WriteDatabasePath, Path.GetFullPath(settings.WriteDatabasePath));
-        Take(host, "published set", $"{settings.PublishDirectory} {settings.SnapshotName}", $"{settings.PublishConnectionString} {settings.PublishDirectory} {settings.SnapshotName}");
+        var folder = settings.PublishDirectory;
+        Take(host, "published set", $"{folder} {settings.SnapshotName}",
+            $"{(PublishPath.IsRemote(folder) ? $"{settings.PublishConnectionString} {folder}" : Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)))} {settings.SnapshotName}");
         if (settings.WriteGate is { } gate)
             Take(host, "write gate", $"{gate.ContainerName}/{gate.GateName}", $"{gate.ConnectionString} {gate.ContainerName}/{gate.GateName}");
     }
@@ -23,6 +25,7 @@ internal sealed class HawtaPlacesInUse
     {
         var other = hosts.GetOrAdd($"{kind} {key}", host);
         if (other != host)
-            throw new InvalidOperationException($"{host} and {other} have the same {kind} ({name}). Each host needs its own.");
+            throw new InvalidOperationException($"{host} and {other} have the same {kind} ({name}), so {host} stays off. Each host needs its own. " +
+                $"The first one to start got it: check that this is the right one.");
     }
 }

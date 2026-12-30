@@ -157,8 +157,15 @@ public sealed class HostTests : IDisposable
         places.Take("First", Read("First"));
         var refused = Assert.Throws<InvalidOperationException>(() => places.Take("Second", Read("Second")));
 
-        Assert.StartsWith("Second and First have the same write gate (hawta-write-gate/shared).", refused.Message);
+        Assert.StartsWith("Second and First have the same write gate (hawta-write-gate/shared), so Second stays off.", refused.Message);
         Assert.DoesNotContain(secret, refused.Message);
+
+        // The same folder, written in another way.
+        var same = Settings("Third");
+        same["Third:PublishDirectory"] = Path.Combine(root, "x", "..", "First-published") + Path.DirectorySeparatorChar;
+        same["Third:SnapshotName"] = "shared";
+        refused = Assert.Throws<InvalidOperationException>(() => places.Take("Third", Plan(same, () => new Estate(), section: "Third")!.Settings));
+        Assert.Contains("the same published set", refused.Message);
     }
 
     /// <summary>
