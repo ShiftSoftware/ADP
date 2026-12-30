@@ -14,6 +14,7 @@ internal sealed class HawtaHostService(
     IServiceProvider services,
     IHostApplicationLifetime lifetime,
     HawtaPlacesInUse places,
+    HawtaHostStatus status,
     ILogger logger,
     Func<IHawtaEstate> estate) : BackgroundService
 {
@@ -31,15 +32,25 @@ internal sealed class HawtaHostService(
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, lifetime.ApplicationStopping);
         try
         {
+            status.Set(HawtaHostState.Starting);
             if (HawtaHostPlan.Build(configuration, options, services, logger, estate, environment: null, out var builder) is { } plan)
+            {
                 await RunAsync(plan, builder!, stop.Token);
+                status.Set(HawtaHostState.Stopped);
+            }
+            else
+            {
+                status.Set(configuration.GetSection(options.Section).GetValue("Enabled", false) ? HawtaHostState.Failed : HawtaHostState.Off);
+            }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
             // Normal shutdown.
+            status.Set(HawtaHostState.Stopped);
         }
         catch (Exception exception)
         {
+            status.Set(HawtaHostState.Failed, exception);
             logger.LogError(exception,
                 "{Host} failed to start and is staying DARK (the app itself is unaffected). " +
                 "Fix the configuration/environment and restart to bring the agent up.", host);
@@ -71,6 +82,7 @@ internal sealed class HawtaHostService(
             }
         }
 
+        await estateBuilder.PrepareAsync(plan.Estate, plan.Context, stoppingToken);
         Wipe(settings);
 
         (loop, var scopedPublishes) = MakeLoop(
@@ -82,6 +94,7 @@ internal sealed class HawtaHostService(
 
         LogStart(plan, scopedPublishes, loop.BootId);
         estateBuilder.OnStarting(plan.Estate, plan.Context);
+        status.Set(HawtaHostState.Running);
 
         // The app's start never waits for the first cycle.
         await Task.Yield();

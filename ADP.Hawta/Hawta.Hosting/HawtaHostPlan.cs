@@ -11,9 +11,11 @@ namespace ShiftSoftware.ADP.Hawta.Hosting;
 public sealed class HawtaHostPlan
 {
     private readonly ILogger logger;
+    private readonly IHawtaEstate builder;
 
-    private HawtaHostPlan(HawtaEstateContext context, HawtaEstate estate)
+    private HawtaHostPlan(HawtaEstateContext context, IHawtaEstate builder, HawtaEstate estate)
     {
+        this.builder = builder;
         Context = context;
         Estate = estate;
         logger = context.Logger;
@@ -62,7 +64,7 @@ public sealed class HawtaHostPlan
 
         var context = new HawtaEstateContext { Configuration = configuration, Settings = settings, Services = services, Logger = logger };
         builder = estate();
-        return new HawtaHostPlan(context, builder.Build(context));
+        return new HawtaHostPlan(context, builder, builder.Build(context));
     }
 
     internal SnapshotAgentOptions OptionsWith(IReadOnlyList<SnapshotScopedPublish> scopedPublishes) => new()
@@ -89,7 +91,7 @@ public sealed class HawtaHostPlan
         KeepGate = Settings.KeepGate,
         CleanupCadence = Settings.CleanupCadence,
         CleanupMinimumAge = Settings.CleanupMinimumAge,
-        OnEvent = Log,
+        OnEvent = Report,
         RunLog = Settings.RunLog,
     };
 
@@ -104,6 +106,19 @@ public sealed class HawtaHostPlan
         }
 
         Estate.ConfigureConnection?.Invoke(connection);
+    }
+
+    private void Report(SnapshotAgentEvent agentEvent)
+    {
+        Log(agentEvent);
+        try
+        {
+            builder.OnEvent(agentEvent);
+        }
+        catch (Exception exception)
+        {
+            logger.LogError(exception, "{Host}: the estate's own OnEvent failed. The loop goes on.", Settings.Section.Path);
+        }
     }
 
     private void Log(SnapshotAgentEvent agentEvent) => logger.Log(

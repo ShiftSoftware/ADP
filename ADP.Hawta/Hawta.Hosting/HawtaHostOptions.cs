@@ -23,6 +23,12 @@ public sealed class HawtaHostOptions
     /// <summary>The file name of the write database when <c>WriteDatabasePath</c> is not set. It is put on the machine's own disk.</summary>
     public required string DefaultWriteDatabaseFile { get; init; }
 
+    /// <summary>
+    /// Makes the text of an exception for the log, in place of the whole exception. For sources with personal data: the
+    /// message of a database error can hold a row of the source. The run log is not changed by this: it still has the message.
+    /// </summary>
+    public Func<Exception, string>? DescribeException { get; init; }
+
     /// <summary>The folder to publish to when the section names no place. Null, or a null answer: the section must name one.</summary>
     public Func<IConfiguration, string?>? DefaultPublishDirectory { get; init; }
 }

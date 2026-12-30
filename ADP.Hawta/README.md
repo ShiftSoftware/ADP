@@ -20,7 +20,8 @@ copied rows of earlier days out of its write database once a day; see
   loop inside an app: `AddHawtaHost<TEstate>`. It reads the settings (they are
   listed on `HawtaHostSettings`), waits for the publish place, starts and stops
   the loop, and writes the log lines. The app writes only its `IHawtaEstate`: its
-  sources and its Cosmos account. One app may run several hosts.
+  sources and its Cosmos account. One app may run several hosts. For a health
+  page, the app's services have one `HawtaHostStatus` for each host.
 - `Hawta.Tests/` and `Hawta.Hosting.Tests/`: the tests. From the repository root,
   run `dotnet test ADP.Hawta/Hawta.Tests` and
   `dotnet test ADP.Hawta/Hawta.Hosting.Tests`.

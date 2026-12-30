@@ -217,6 +217,81 @@ public sealed class HostTests : IDisposable
         }
     }
 
+    private sealed class Watching : Estate, IHawtaEstate
+    {
+        public TaskCompletionSource Prepared { get; } = new();
+        public ConcurrentQueue<SnapshotAgentEvent> Events { get; } = new();
+
+        public override HawtaEstate Build(HawtaEstateContext context) => new()
+        {
+            Registry = new SourceRegistry([.. OneSource(Table, "A").Sources, new SnapshotSource
+            {
+                Key = "wrong",
+                RecordIdentity = SourceRecordIdentityDescriptor.LogicalKey("Code"),
+                Table = new SnapshotTableDefinition("Wrong", [new SnapshotColumn("Code", "VARCHAR")]),
+                Cadence = TimeSpan.FromMinutes(5),
+                Ingest = _ => throw new InvalidOperationException("The row of a customer"),
+            }]),
+            Cosmos = null,
+        };
+
+        public Task PrepareAsync(HawtaEstate estate, HawtaEstateContext context, CancellationToken cancellationToken) =>
+            Prepared.Task.WaitAsync(cancellationToken);
+
+        public void OnEvent(SnapshotAgentEvent agentEvent)
+        {
+            Events.Enqueue(agentEvent);
+            throw new InvalidOperationException("OnEvent failed");
+        }
+    }
+
+    /// <summary>What an app of its own needs: a wait before the first cycle, the loop's events, and no row of a source in the log.</summary>
+    [Fact]
+    public async Task TheEstate_PreparesFirst_SeesEveryEvent_AndTheLogHasOnlyItsOwnTextOfAnError()
+    {
+        var estate = new Watching();
+        var names = new HawtaHostOptions
+        {
+            Section = "First", CleanupSection = "FirstCleanup", DefaultSnapshotName = "first", DefaultWriteDatabaseFile = "First.duckdb",
+            DescribeException = exception => $"<{exception.GetType().Name}>",
+        };
+        using var app = App(services => services.AddSingleton(estate).AddHawtaHost<Delegating>(names), Settings("First"));
+        var status = app.Services.GetRequiredService<HawtaHostStatus>();
+        Assert.Equal(("First", HawtaHostState.NotStarted), (status.Section, status.State));
+
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        Assert.Equal(HawtaHostState.Starting, status.State);
+        Assert.False(File.Exists(Path.Combine(root, "First.duckdb")));
+
+        estate.Prepared.SetResult();
+        await Until(() => estate.Events.Any(entry => entry.SourceKey == "wrong") && log.Written.Any(line => line.Message.Contains("OnEvent failed", StringComparison.Ordinal)));
+        Assert.Equal(HawtaHostState.Running, status.State);
+        await app.StopAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal((HawtaHostState.Stopped, null), (status.State, status.Failure));
+        Assert.Contains(log.Written, line => line.Message.StartsWith("First [wrong]: ", StringComparison.Ordinal) && line.Message.EndsWith(" <InvalidOperationException>", StringComparison.Ordinal));
+        Assert.DoesNotContain(log.Written, line => line.Message.Contains("The row of a customer", StringComparison.Ordinal));
+        Assert.Equal(0, log.Exceptions);
+    }
+
+    private sealed class Delegating(Watching estate) : IHawtaEstate
+    {
+        public HawtaEstate Build(HawtaEstateContext context) => estate.Build(context);
+        public Task PrepareAsync(HawtaEstate made, HawtaEstateContext context, CancellationToken cancellationToken) => estate.PrepareAsync(made, context, cancellationToken);
+        public void OnEvent(SnapshotAgentEvent agentEvent) => estate.OnEvent(agentEvent);
+    }
+
+    private static async Task Until(Func<bool> condition)
+    {
+        var until = DateTime.UtcNow.AddSeconds(30);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < until, "It did not happen within 30 seconds.");
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+        }
+    }
+
     private sealed class FailingConstructor : IHawtaEstate
     {
         public FailingConstructor() => throw new InvalidOperationException("The estate's constructor failed.");
@@ -256,6 +331,11 @@ public sealed class HostTests : IDisposable
             Assert.Contains(errors, message => message.StartsWith($"{host} failed to start and is staying DARK", StringComparison.Ordinal));
         Assert.Contains(log.Written, line => line.Message.StartsWith("SwitchedOff is disabled", StringComparison.Ordinal));
         Assert.Empty(Directory.GetFiles(root, "*.duckdb"));
+
+        var states = app.Services.GetServices<HawtaHostStatus>().ToDictionary(status => status.Section);
+        Assert.Equal((HawtaHostState.Off, null), (states["SwitchedOff"].State, states["SwitchedOff"].Failure));
+        Assert.All(new[] { "Ungated", "WrongSetting", "FailingConstructor", "FailingBuild" }, name => Assert.Equal(HawtaHostState.Failed, states[name].State));
+        Assert.Equal("The estate failed.", states["FailingBuild"].Failure!.Message);
         await app.StopAsync(TestContext.Current.CancellationToken);
     }
 
@@ -469,13 +549,18 @@ public sealed class HostTests : IDisposable
     private sealed class Lines : ILoggerProvider, ILogger
     {
         public ConcurrentQueue<(LogLevel Level, string Message)> Written { get; } = new();
+        public int Exceptions;
 
         public ILogger CreateLogger(string categoryName) => this;
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
         public void Dispose() { }
 
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (exception is not null)
+                Interlocked.Increment(ref Exceptions);
             Written.Enqueue((logLevel, formatter(state, exception)));
+        }
     }
 }

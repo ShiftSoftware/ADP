@@ -26,6 +26,8 @@ public static class HawtaHostServiceCollectionExtensions
 
         services.AddSingleton(options);
         services.TryAddSingleton<HawtaPlacesInUse>();
+        var status = new HawtaHostStatus(options.Section);
+        services.AddSingleton(status);
         // Not AddHostedService: it adds one service type only once, so a second host would be left out without an error.
         services.AddSingleton<IHostedService>(provider => new HawtaHostService(
             provider.GetRequiredService<IConfiguration>(),
@@ -33,9 +35,16 @@ public static class HawtaHostServiceCollectionExtensions
             provider,
             provider.GetRequiredService<IHostApplicationLifetime>(),
             provider.GetRequiredService<HawtaPlacesInUse>(),
-            provider.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(TEstate).FullName!),
+            status,
+            Logger(provider),
             () => ActivatorUtilities.CreateInstance<TEstate>(provider)));
         return services;
+
+        ILogger Logger(IServiceProvider provider)
+        {
+            var logger = provider.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(TEstate).FullName!);
+            return options.DescribeException is { } describe ? new DescribingLogger(logger, describe) : logger;
+        }
 
         static bool Same(string one, string other) => one.Equals(other, StringComparison.OrdinalIgnoreCase);
     }

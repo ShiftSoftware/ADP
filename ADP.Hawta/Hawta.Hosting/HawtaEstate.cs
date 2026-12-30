@@ -50,8 +50,22 @@ public interface IHawtaEstate
     /// <summary>Called once, before anything is contacted or deleted. It must not contact a server either.</summary>
     HawtaEstate Build(HawtaEstateContext context);
 
+    /// <summary>
+    /// Called once, when the publish place answers and before anything is deleted or started. It may contact servers and wait.
+    /// An exception leaves the loop off.
+    /// </summary>
+    Task PrepareAsync(HawtaEstate estate, HawtaEstateContext context, CancellationToken cancellationToken) => Task.CompletedTask;
+
     /// <summary>Called once, after the host's own start-up line and before the first cycle: the estate's own lines for the log.</summary>
     void OnStarting(HawtaEstate estate, HawtaEstateContext context)
+    {
+    }
+
+    /// <summary>
+    /// Called for everything that the loop reports, after it is in the log. The loop waits for it, so it must be quick. It can
+    /// be called from several threads at once.
+    /// </summary>
+    void OnEvent(SnapshotAgentEvent agentEvent)
     {
     }
 }
