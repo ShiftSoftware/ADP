@@ -302,7 +302,7 @@ public static partial class HawtaSettingsReader
 
     /// <summary>
     /// <c>PumpOverrides</c>: for a source's key, its own <c>BatchSize</c>, <c>MaxInFlightRows</c> and <c>TimeLimitSeconds</c>.
-    /// The time limit counts for the source's table, so all sources of one table need the same.
+    /// The limits count for the source's table, so all sources of one table need the same entry.
     /// </summary>
     public static IReadOnlyDictionary<string, HawtaPumpLimits> ReadPumpOverrides(IConfigurationSection section)
     {

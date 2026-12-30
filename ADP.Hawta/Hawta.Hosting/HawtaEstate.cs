@@ -51,9 +51,9 @@ public interface IHawtaEstate
     /// <summary>
     /// Called once, before anything is contacted or deleted. It must not contact a server either.
     /// <para>The engine takes the limits for sending from each source and not from the settings. So give every source its
-    /// <see cref="HawtaHostSettings.PumpLimitsFor"/>. All sources of one table need the same limits, so use one key for all of
-    /// them: the registry refuses a table whose sources differ. The host warns about a source with other limits when it sends to
-    /// Cosmos. A source with a <see cref="SnapshotSource.Destination"/> of the estate's own can have its own limits.</para>
+    /// <see cref="HawtaHostSettings.PumpLimitsFor"/>. The registry refuses a table whose sources have different limits, so in
+    /// <c>PumpOverrides</c> all sources of a table need the same entry. The host warns about a source with other limits when it
+    /// sends to Cosmos. A source with a <see cref="SnapshotSource.Destination"/> of the estate's own can have its own.</para>
     /// </summary>
     HawtaEstate Build(HawtaEstateContext context);
 

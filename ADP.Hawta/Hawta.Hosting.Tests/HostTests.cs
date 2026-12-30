@@ -637,13 +637,17 @@ public sealed class HostTests : IDisposable
 
         Assert.Empty(Warnings(copies: true, [loop, .. own]));
         Assert.Empty(Warnings(copies: false));
-        Assert.Collection(Warnings(copies: false, [loop, .. own]),
-            line => Assert.EndsWith(" in the settings: first, second.", line, StringComparison.Ordinal),
-            line => Assert.Contains(" keys in PumpOverrides: SECOND. ", line, StringComparison.Ordinal));
+        Assert.EndsWith(" in the settings: first, second.", Assert.Single(Warnings(copies: false, [loop, .. own])));
+        Assert.EndsWith(" in the settings: second.", Assert.Single(Warnings(copies: false, own)));
 
-        // A mistyped key, and the key of a source that has its own limits.
-        Assert.Contains(" keys in PumpOverrides: own, secnd. ", Assert.Single(Warnings(copies: true,
-            [loop, .. own, ("First:PumpOverrides:secnd:BatchSize", "30"), ("First:PumpOverrides:own:BatchSize", "40")])));
+        // The engine's own defaults (1000 and 1) are the limits of another key: still not copied.
+        Assert.EndsWith(" in the settings: first, second.",
+            Assert.Single(Warnings(copies: false, [("First:MaxInFlightRows", "50"), ("First:PumpOverrides:third:MaxInFlightRows", "1")])));
+
+        // The key of a source that has its own limits, and a mistyped key.
+        Assert.Collection(Warnings(copies: true, [loop, .. own, ("First:PumpOverrides:own:BatchSize", "40"), ("First:PumpOverrides:secnd:BatchSize", "20")]),
+            line => Assert.EndsWith(" in the settings: own.", line, StringComparison.Ordinal),
+            line => Assert.EndsWith(" keys that no source has: secnd.", line, StringComparison.Ordinal));
     }
 
     [Fact]
