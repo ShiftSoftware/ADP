@@ -40,6 +40,7 @@ internal sealed class HawtaHostService(
             if (HawtaHostPlan.Build(configuration, options, services, logger, estate, environment: null, out var builder, out var refusal) is { } plan)
             {
                 places.Take(host, plan.Settings);
+                Directory.CreateDirectory(Path.GetDirectoryName(plan.Settings.WriteDatabasePath)!);
                 errors = logger;
                 await RunAsync(plan, builder!, stop.Token);
                 status.Set(HawtaHostState.Stopped);
@@ -66,7 +67,6 @@ internal sealed class HawtaHostService(
     private async Task RunAsync(HawtaHostPlan plan, IHawtaEstate estateBuilder, CancellationToken stoppingToken)
     {
         var settings = plan.Settings;
-        Directory.CreateDirectory(Path.GetDirectoryName(settings.WriteDatabasePath)!);
 
         // Wait for the publish place, however long that takes. Nothing is deleted or half started yet, so this is the safe place
         // to wait. A place that cannot be reached would otherwise look like one where nothing was ever published.

@@ -424,16 +424,23 @@ public sealed class HostTests : IDisposable
         };
         var wrong = Settings("WrongSetting");
         wrong["WrongSetting:IngestDegree"] = "0";
+        // A file in the place of the folder.
+        File.WriteAllText(Path.Combine(root, "file"), "");
+        var wrongPath = Settings("WrongPath");
+        wrongPath["WrongPath:WriteDatabasePath"] = Path.Combine(root, "file", "x.duckdb");
         using var app = App(
             services => services.AddHawtaHost<Estate>(Described("WrongSetting")).AddHawtaHost<FailingBuild>(Described("FailingBuild"))
+                .AddHawtaHost<FailingConstructor>(Described("FailingConstructor")).AddHawtaHost<Estate>(Described("WrongPath"))
                 .AddHawtaHost<FailingStart>(Described("FailingStart")),
-            wrong, Settings("FailingBuild"), Settings("FailingStart"));
+            wrong, wrongPath, Settings("FailingBuild"), Settings("FailingConstructor"), Settings("FailingStart"));
         await app.StartAsync(TestContext.Current.CancellationToken);
         await Task.WhenAll(Hosts(app).Select(service => service.ExecuteTask!)).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
 
-        Assert.Collection(log.Texts.Order(),
-            text => Assert.Equal("The estate failed.", text),
-            text => Assert.StartsWith("WrongSetting:IngestDegree", text, StringComparison.Ordinal));
+        Assert.Equal(4, log.Exceptions);
+        Assert.Contains("The estate failed.", log.Texts);
+        Assert.Contains("The estate's constructor failed.", log.Texts);
+        Assert.Contains(log.Texts, text => text.StartsWith("WrongSetting:IngestDegree", StringComparison.Ordinal));
+        Assert.Contains(log.Texts, text => text.Contains(Path.Combine(root, "file"), StringComparison.Ordinal));
         Assert.EndsWith(" <hidden>", Assert.Single(log.Written, line => line.Level == LogLevel.Error && line.Message.StartsWith("FailingStart ", StringComparison.Ordinal)).Message);
         await app.StopAsync(TestContext.Current.CancellationToken);
     }
@@ -693,6 +700,34 @@ public sealed class HostTests : IDisposable
         Assert.Equal((30, 4, null), Limits("stock/a"));
         Assert.Equal((20, 4, null), Limits("stock/b"));
         Assert.Contains(log.Written, line => line.Message.EndsWith(" keys that are no source and no table: Stock, stock/a.", StringComparison.Ordinal));
+
+        // In an estate with that table, the key is known, also when no source has it.
+        log.Written.Clear();
+        var plan = Plan(settings, () => new StockOfTwoShops())!;
+        Assert.All(plan.Estate.Registry.Sources, source => Assert.Equal((20, 4), (source.ReplicationBatchSize, source.ReplicationMaxInFlightRows)));
+        Assert.EndsWith(" keys that are no source and no table: stock/a.", Assert.Single(log.Written, line => line.Level == LogLevel.Warning && line.Message.Contains("PumpOverrides", StringComparison.Ordinal)).Message);
+    }
+
+    private sealed class StockOfTwoShops : IHawtaEstate
+    {
+        public HawtaEstate Build(HawtaEstateContext context)
+        {
+            var from = OneSource("Stock", "A").Sources[0];
+            CosmosFamilyMapping[] families = [new() { Family = "Stock", Database = "Data", Container = "Stock", Map = _ => throw new NotSupportedException() }];
+            return new()
+            {
+                Cosmos = null,
+                Registry = new SourceRegistry(new[] { "shop-1", "shop-2" }.Select(key =>
+                {
+                    var limits = context.Settings.PumpLimitsFor(key, from.Table);
+                    return new SnapshotSource
+                    {
+                        Key = key, SourceScope = key, RecordIdentity = from.RecordIdentity, Table = from.Table, Cadence = from.Cadence, Ingest = from.Ingest,
+                        Families = families, ReplicationBatchSize = limits.BatchSize, ReplicationMaxInFlightRows = limits.MaxInFlightRows, ReplicationTimeLimit = limits.TimeLimit,
+                    };
+                })),
+            };
+        }
     }
 
     [Fact]

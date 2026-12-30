@@ -73,11 +73,7 @@ public sealed class SqlEndpointBreaker
     /// The connection for a source's reader. It is already open: so an error from here means that the server did not answer,
     /// and an error in the query later never pauses the server's other sources.
     /// </summary>
-    public Func<DbConnection> Connect(string endpoint, string connectionString)
-    {
-        var resolved = ApplyConnectTimeout(connectionString);
-        return () => Open(endpoint, resolved);
-    }
+    public Func<DbConnection> Connect(string endpoint, string connectionString) => () => Open(endpoint, connectionString);
 
     private DbConnection Open(string endpoint, string connectionString)
     {
@@ -88,7 +84,7 @@ public sealed class SqlEndpointBreaker
             if (Outstanding(endpoint) is { } outstanding)
                 throw new SqlEndpointUnreachableException(endpoint, outstanding.Age, outstanding.Failure);
 
-            var connection = connectionFactory(connectionString);
+            var connection = Make(endpoint, connectionString);
             try
             {
                 connection.Open();
@@ -102,6 +98,21 @@ public sealed class SqlEndpointBreaker
 
             outages.TryRemove(endpoint, out _);
             return connection;
+        }
+    }
+
+    // The error of a connection string that cannot be read repeats a piece of it, and that can be a piece of the password.
+    private DbConnection Make(string endpoint, string connectionString)
+    {
+        try
+        {
+            return connectionFactory(ApplyConnectTimeout(connectionString));
+        }
+        catch (Exception exception) when (exception is ArgumentException or FormatException)
+        {
+            throw new InvalidOperationException(
+                $"The connection string of '{endpoint}' cannot be read ({exception.GetType().Name}). A password with a ';' or a quote " +
+                "must be in quotes.");
         }
     }
 

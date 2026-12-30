@@ -44,13 +44,15 @@ public sealed class HawtaEstateContext
 /// Builds the estate of one host. The class is created when the loop starts, with its constructor arguments from the app's
 /// services. An exception from the constructor, <see cref="Build"/> or <see cref="OnStarting"/> is logged and leaves the loop
 /// off. The app itself goes on.
+/// <para>The constructor and <see cref="Build"/> must not contact a server, read a source or parse a connection string. An error
+/// from them goes to the log with its whole text, also with <see cref="HawtaHostOptions.DescribeException"/>, and such an error can
+/// hold a row or a piece of a password.</para>
 /// <para>It lives as long as the app and the host never disposes it. A scoped service needs a scope of the estate's own.</para>
 /// </summary>
 public interface IHawtaEstate
 {
     /// <summary>
-    /// Called once, before anything is contacted or deleted. It must not contact a server or read a source either: an error from
-    /// here goes to the log with its whole text, also with <see cref="HawtaHostOptions.DescribeException"/>.
+    /// Called once, before anything is contacted or deleted.
     /// <para>The engine takes the limits for sending from each source and not from the settings. So give every source its
     /// <see cref="HawtaHostSettings.PumpLimitsFor"/>. The registry refuses a table whose sources have different limits, so when
     /// several sources fill one table, <c>PumpOverrides</c> needs an entry with the table's name. The host warns about a source with other limits when it

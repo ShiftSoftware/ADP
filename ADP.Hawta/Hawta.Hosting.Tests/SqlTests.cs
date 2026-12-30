@@ -120,6 +120,19 @@ public sealed class SqlEndpointBreakerTests
         Assert.Equal(expected, new SqlConnectionStringBuilder(used).ConnectTimeout);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(7)]
+    public void AConnectionStringThatCannotBeRead_GivesNoPieceOfThePassword(int? timeout)
+    {
+        var open = new SqlEndpointBreaker(TimeSpan.FromMinutes(1), timeout).Connect("server-a", "Server=a;Password=first;second;Encrypt=true");
+
+        var error = Assert.Throws<InvalidOperationException>(open);
+
+        Assert.StartsWith("The connection string of 'server-a' cannot be read (ArgumentException).", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("second", error.ToString(), StringComparison.Ordinal);
+    }
+
     private sealed class Server
     {
         private int opened;
