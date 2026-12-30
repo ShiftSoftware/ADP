@@ -49,8 +49,9 @@ public interface IHawtaEstate
 {
     /// <summary>
     /// Called once, before anything is contacted or deleted. It must not contact a server either.
-    /// <para>The engine takes the limits for sending from each source and not from the settings. So give every source that sends
-    /// its <see cref="HawtaHostSettings.PumpLimitsFor"/>. The host warns about a source with other limits.</para>
+    /// <para>The engine takes the limits for sending from each source and not from the settings. So give every source its
+    /// <see cref="HawtaHostSettings.PumpLimitsFor"/>. The host warns about a source with other limits when it sends to Cosmos. A
+    /// source with a <see cref="SnapshotSource.Destination"/> of the estate's own can have its own limits.</para>
     /// </summary>
     HawtaEstate Build(HawtaEstateContext context);
 

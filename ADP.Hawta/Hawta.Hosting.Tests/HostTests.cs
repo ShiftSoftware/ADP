@@ -553,24 +553,28 @@ public sealed class HostTests : IDisposable
         public Task<ReplicationSendResult> SendAsync(DirtyRow row, ReplicationPlan plan, ReplicationSendContext context, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
-    /// <summary>Two sources that send, and one that does not. They take their limits from the settings only when it "copies".</summary>
+    /// <summary>
+    /// Two sources that send to Cosmos, one with limits of its own for its own destination, and one that sends nothing. The first
+    /// two take their limits from the settings only when it "copies".
+    /// </summary>
     private sealed class Sending(bool copies) : IHawtaEstate
     {
         public HawtaEstate Build(HawtaEstateContext context)
         {
-            SnapshotSource Source(string name)
+            SnapshotSource Source(string name, IReplicationDestination? own = null)
             {
                 var from = OneSource(name, "A").Sources[0];
-                var limits = copies ? context.Settings.PumpLimitsFor(from.Key) : new HawtaSourceLimits(1000, 1, null);
+                var limits = own is not null ? new(7, 1, null) : copies ? context.Settings.PumpLimitsFor(from.Key) : new HawtaSourceLimits(1000, 1, null);
                 return new SnapshotSource
                 {
                     Key = from.Key, RecordIdentity = from.RecordIdentity, Table = from.Table, Cadence = from.Cadence, Ingest = from.Ingest,
-                    Destination = new Nowhere(), ReplicationBatchSize = limits.BatchSize, ReplicationMaxInFlightRows = limits.MaxInFlightRows,
+                    Destination = own, Families = own is null ? [new CosmosFamilyMapping { Family = name, Database = "Data", Container = name, Map = _ => throw new NotSupportedException() }] : null,
+                    ReplicationBatchSize = limits.BatchSize, ReplicationMaxInFlightRows = limits.MaxInFlightRows,
                     ReplicationTimeLimit = limits.TimeLimit,
                 };
             }
 
-            return new() { Registry = new SourceRegistry([Source("Second"), Source("First"), .. OneSource("Third", "A").Sources]), Cosmos = null };
+            return new() { Registry = new SourceRegistry([Source("Second"), Source("First"), Source("Own", new Nowhere()), .. OneSource("Third", "A").Sources]), Cosmos = null };
         }
     }
 

@@ -77,11 +77,12 @@ public sealed class HawtaHostPlan
         .Where(source => source is { Enabled: true, ReplicationEnabled: true } && (source.Families is { Count: > 0 } || source.Destination is not null))
         .OrderBy(source => source.Key);
 
-    // The start-up line shows the limits from the settings, and the engine uses the ones of the sources. The estate copies them.
+    // The start-up line shows the limits from the settings, and the engine uses the ones of the sources. The estate copies them,
+    // but not always for a destination of its own: another service can need other limits, on purpose.
     private void WarnAboutOtherLimits()
     {
         var others = Pumping
-            .Where(source => Settings.PumpLimitsFor(source.Key) != new HawtaSourceLimits(
+            .Where(source => source.Destination is null && Settings.PumpLimitsFor(source.Key) != new HawtaSourceLimits(
                 source.ReplicationBatchSize, source.ReplicationMaxInFlightRows, source.ReplicationTimeLimit))
             .Select(source => source.Key)
             .ToList();
