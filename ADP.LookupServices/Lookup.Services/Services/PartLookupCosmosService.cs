@@ -26,14 +26,7 @@ public class PartLookupCosmosService(LookUpCosmosClient client, LookupOptions lo
         var query = new QueryDefinition("SELECT * FROM c WHERE c.PartNumber = @partNumber");
         query.WithParameter("@partNumber", partNumber.ToUpper());
 
-        var iterator = container.GetItemQueryIterator<dynamic>(query);
-
-        var items = new List<dynamic>();
-
-        while (iterator.HasMoreResults)
-            items.AddRange(await iterator.ReadNextAsync());
-
-        return items;
+        return [.. await container.ReadDocumentsAsync(query)];
     }
 
     public async Task<PartAggregateCosmosModel> GetAggregatePartAsync(string partNumber)
@@ -48,7 +41,7 @@ public class PartLookupCosmosService(LookUpCosmosClient client, LookupOptions lo
         result.StockParts = items
             .Where(x => x.ItemType.ToString() == new StockPartModel().ItemType)
             .Select(x => ((JObject)x)
-            .ToModel<StockPartModel>())
+            .ToObject<StockPartModel>())
             .ToList();
 
         if (lookupOptions.CatalogPartShouldComeFromStock)
@@ -63,14 +56,14 @@ public class PartLookupCosmosService(LookUpCosmosClient client, LookupOptions lo
             result.CatalogParts = items
                 .Where(x => x.ItemType.ToString() == new CatalogPartModel().ItemType)
                 .Select(x => ((JObject)x)
-                .ToModel<CatalogPartModel>())
+                .ToObject<CatalogPartModel>())
                 .ToList();
         }
 
         result.CompanyDeadStockParts = items
             .Where(x => x.ItemType.ToString() == new CompanyDeadStockPartModel().ItemType)
             .Select(x => ((JObject)x)
-            .ToModel<CompanyDeadStockPartModel>())
+            .ToObject<CompanyDeadStockPartModel>())
             .ToList();
 
         return result;
@@ -104,14 +97,9 @@ public class PartLookupCosmosService(LookUpCosmosClient client, LookupOptions lo
         query.WithParameter("@partNumbers", keys);
         query.WithParameter("@stockItemType", new StockPartModel().ItemType);
 
-        var iterator = container.GetItemQueryIterator<dynamic>(query);
-
-        var stockParts = new List<StockPartModel>();
-        while (iterator.HasMoreResults)
-            stockParts.AddRange((await iterator.ReadNextAsync())
-                .Select(x => ((JObject)x).ToModel<StockPartModel>()));
-
-        return stockParts;
+        return (await container.ReadDocumentsAsync(query))
+            .Select(document => document.ToObject<StockPartModel>())
+            .ToList();
     }
 
     public async Task InsertManufacturerPartLookupAsync(ManufacturerPartLookupModel model)

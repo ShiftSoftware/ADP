@@ -76,18 +76,19 @@ public class ServiceMenuCosmosService : IServiceMenuLookupStorageService
         };
 
         var container = ServiceMenus;
-        var items = new List<JObject>();
+        List<JObject> items;
 
         try
         {
-            var iterator = container.GetItemQueryIterator<JObject>(query, requestOptions: requestOptions);
-
-            while (iterator.HasMoreResults)
-                items.AddRange(await iterator.ReadNextAsync(cancellationToken));
+            items = await container.ReadDocumentsAsync(query, requestOptions, cancellationToken);
         }
         catch (CosmosException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
         {
             throw new ServiceMenuContainerNotFoundException(container.Database.Id, container.Id, ex);
+        }
+        catch (Newtonsoft.Json.JsonException ex)
+        {
+            throw new ServiceMenuStorageException($"The stored menu documents for basic model code '{code}' could not be read.", ex);
         }
 
         // Materialization faults (a stored document that no longer fits the model) wrap into the menu
@@ -163,7 +164,7 @@ public class ServiceMenuCosmosService : IServiceMenuLookupStorageService
     private static List<T> Select<T>(List<JObject> items, string itemType) where T : class =>
         items
             .Where(document => (string)document[nameof(IPartitionedItem.ItemType)] == itemType)
-            .Select(document => document.ToModel<T>())
+            .Select(document => document.ToObject<T>())
             .Where(document => document is not null)
             .ToList();
 }
