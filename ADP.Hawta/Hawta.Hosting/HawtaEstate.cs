@@ -49,10 +49,11 @@ public sealed class HawtaEstateContext
 public interface IHawtaEstate
 {
     /// <summary>
-    /// Called once, before anything is contacted or deleted. It must not contact a server either.
+    /// Called once, before anything is contacted or deleted. It must not contact a server or read a source either: an error from
+    /// here goes to the log with its whole text, also with <see cref="HawtaHostOptions.DescribeException"/>.
     /// <para>The engine takes the limits for sending from each source and not from the settings. So give every source its
-    /// <see cref="HawtaHostSettings.PumpLimitsFor"/>. The registry refuses a table whose sources have different limits, so in
-    /// <c>PumpOverrides</c> all sources of a table need the same entry. The host warns about a source with other limits when it
+    /// <see cref="HawtaHostSettings.PumpLimitsFor"/>. The registry refuses a table whose sources have different limits, so when
+    /// several sources fill one table, <c>PumpOverrides</c> needs an entry with the table's name. The host warns about a source with other limits when it
     /// sends to Cosmos. A source with a <see cref="SnapshotSource.Destination"/> of the estate's own can have its own.</para>
     /// </summary>
     HawtaEstate Build(HawtaEstateContext context);

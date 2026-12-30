@@ -397,7 +397,7 @@ public sealed class HostTests : IDisposable
             Section = "First", CleanupSection = "FirstCleanup", DefaultSnapshotName = "first", DefaultWriteDatabaseFile = "First.duckdb",
             DescribeException = exception => exception.InnerException!.Message,
         };
-        using var app = App(services => services.AddHawtaHost<FailingBuild>(names), Settings("First"));
+        using var app = App(services => services.AddHawtaHost<FailingStart>(names), Settings("First"));
         await app.StartAsync(TestContext.Current.CancellationToken);
         await Task.WhenAll(Hosts(app).Select(service => service.ExecuteTask!)).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
 
@@ -405,6 +405,36 @@ public sealed class HostTests : IDisposable
         var error = Assert.Single(log.Written, line => line.Level == LogLevel.Error);
         Assert.StartsWith("First failed to start and is staying DARK", error.Message, StringComparison.Ordinal);
         Assert.EndsWith("InvalidOperationException (its text could not be made: NullReferenceException)", error.Message, StringComparison.Ordinal);
+        await app.StopAsync(TestContext.Current.CancellationToken);
+    }
+
+    private sealed class FailingStart : Estate, IHawtaEstate
+    {
+        void IHawtaEstate.OnStarting(HawtaEstate estate, HawtaEstateContext context) => throw new InvalidOperationException("The row of a customer");
+    }
+
+    /// <summary>Nothing is read by then, and the text says which setting is wrong. Later errors get the app's own text.</summary>
+    [Fact]
+    public async Task AnErrorBeforeAnythingIsRead_KeepsItsText()
+    {
+        HawtaHostOptions Described(string name) => new()
+        {
+            Section = name, CleanupSection = name + "Cleanup", DefaultSnapshotName = name, DefaultWriteDatabaseFile = name + ".duckdb",
+            DescribeException = _ => "<hidden>",
+        };
+        var wrong = Settings("WrongSetting");
+        wrong["WrongSetting:IngestDegree"] = "0";
+        using var app = App(
+            services => services.AddHawtaHost<Estate>(Described("WrongSetting")).AddHawtaHost<FailingBuild>(Described("FailingBuild"))
+                .AddHawtaHost<FailingStart>(Described("FailingStart")),
+            wrong, Settings("FailingBuild"), Settings("FailingStart"));
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        await Task.WhenAll(Hosts(app).Select(service => service.ExecuteTask!)).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+        Assert.Collection(log.Texts.Order(),
+            text => Assert.Equal("The estate failed.", text),
+            text => Assert.StartsWith("WrongSetting:IngestDegree", text, StringComparison.Ordinal));
+        Assert.EndsWith(" <hidden>", Assert.Single(log.Written, line => line.Level == LogLevel.Error && line.Message.StartsWith("FailingStart ", StringComparison.Ordinal)).Message);
         await app.StopAsync(TestContext.Current.CancellationToken);
     }
 
@@ -597,7 +627,7 @@ public sealed class HostTests : IDisposable
             SnapshotSource Source(string name, IReplicationDestination? own = null)
             {
                 var from = OneSource(name, "A").Sources[0];
-                var limits = own is null && copies ? context.Settings.PumpLimitsFor(from.Key) : null;
+                var limits = own is null && copies ? context.Settings.PumpLimitsFor(from.Key, from.Table) : null;
                 return new SnapshotSource
                 {
                     Key = from.Key, RecordIdentity = from.RecordIdentity, Table = from.Table, Cadence = from.Cadence, Ingest = from.Ingest,
@@ -647,7 +677,22 @@ public sealed class HostTests : IDisposable
         // The key of a source that has its own limits, and a mistyped key.
         Assert.Collection(Warnings(copies: true, [loop, .. own, ("First:PumpOverrides:own:BatchSize", "40"), ("First:PumpOverrides:secnd:BatchSize", "20")]),
             line => Assert.EndsWith(" in the settings: own.", line, StringComparison.Ordinal),
-            line => Assert.EndsWith(" keys that no source has: secnd.", line, StringComparison.Ordinal));
+            line => Assert.EndsWith(" keys that are no source and no table: secnd.", line, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ATableNameInPumpOverrides_CountsForItsSources_AndASourcesOwnKeyWins()
+    {
+        var settings = Settings("First");
+        foreach (var (key, value) in new[] { ("Stock:BatchSize", "20"), ("Stock:MaxInFlightRows", "4"), ("stock/a:BatchSize", "30") })
+            settings["First:PumpOverrides:" + key] = value;
+        var read = Plan(settings, () => new Estate())!.Settings;
+        var table = new SnapshotTableDefinition("STOCK", [new SnapshotColumn("Code", "VARCHAR")]);
+
+        (int, int, TimeSpan?) Limits(string key) => read.PumpLimitsFor(key, table) is var limits ? (limits.BatchSize, limits.MaxInFlightRows, limits.TimeLimit) : default;
+        Assert.Equal((30, 4, null), Limits("stock/a"));
+        Assert.Equal((20, 4, null), Limits("stock/b"));
+        Assert.Contains(log.Written, line => line.Message.EndsWith(" keys that are no source and no table: Stock, stock/a.", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -747,7 +792,8 @@ public sealed class HostTests : IDisposable
     private sealed class Lines : ILoggerProvider, ILogger
     {
         public ConcurrentQueue<(LogLevel Level, string Message)> Written { get; } = new();
-        public int Exceptions;
+        public ConcurrentQueue<string> Texts { get; } = new();
+        public int Exceptions => Texts.Count;
 
         public ILogger CreateLogger(string categoryName) => this;
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
@@ -757,7 +803,7 @@ public sealed class HostTests : IDisposable
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
             if (exception is not null)
-                Interlocked.Increment(ref Exceptions);
+                Texts.Enqueue(exception.Message);
             Written.Enqueue((logLevel, formatter(state, exception)));
         }
     }

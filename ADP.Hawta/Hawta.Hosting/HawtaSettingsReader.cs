@@ -4,7 +4,7 @@ using Microsoft.Extensions.Configuration;
 
 namespace ShiftSoftware.ADP.Hawta.Hosting;
 
-/// <summary>Limits for the documents of one source. Null: the loop's own limit.</summary>
+/// <summary>Limits for the documents of one source or of one table. Null: the loop's own limit.</summary>
 public sealed record HawtaPumpLimits(int? BatchSize = null, int? MaxInFlightRows = null, int? TimeLimitSeconds = null);
 
 /// <summary>
@@ -302,7 +302,8 @@ public static partial class HawtaSettingsReader
 
     /// <summary>
     /// <c>PumpOverrides</c>: for a source's key, its own <c>BatchSize</c>, <c>MaxInFlightRows</c> and <c>TimeLimitSeconds</c>.
-    /// The limits count for the source's table, so all sources of one table need the same entry.
+    /// The key can also be the name of a table, for all sources of that table. The limits count for the table, so a table with
+    /// several sources needs this. A source's own key wins, value by value.
     /// </summary>
     public static IReadOnlyDictionary<string, HawtaPumpLimits> ReadPumpOverrides(IConfigurationSection section)
     {

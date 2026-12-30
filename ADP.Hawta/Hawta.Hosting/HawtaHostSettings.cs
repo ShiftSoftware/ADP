@@ -32,7 +32,7 @@ namespace ShiftSoftware.ADP.Hawta.Hosting;
 ///   "BatchSize": 1000,               // the documents that one table sends at a time
 ///   "MaxInFlightRows": 1,
 ///   "MaxPumpBatchesPerCycle": 100,
-///   "PumpOverrides": {},             // by source key: { "BatchSize": n, "MaxInFlightRows": n, "TimeLimitSeconds": n }
+///   "PumpOverrides": {},             // by source key or table name: { "BatchSize": n, "MaxInFlightRows": n, "TimeLimitSeconds": n }
 ///
 ///   "IngestDegree": 8,               // sources read at the same time. 1: one after the other
 ///   "IngestMaxBufferedRows": 100000,
@@ -79,15 +79,19 @@ public sealed class HawtaHostSettings
     public required int MaxPumpBatchesPerCycle { get; init; }
     public required IReadOnlyDictionary<string, HawtaPumpLimits> PumpOverrides { get; init; }
 
-    /// <summary>The limits of one source: its own from <see cref="PumpOverrides"/>, and the loop's for the rest.</summary>
-    public HawtaSourceLimits PumpLimitsFor(string sourceKey)
+    /// <summary>
+    /// The limits of one source. Each value comes from the entry with the source's key in <see cref="PumpOverrides"/>, else from
+    /// the one with the table's name, else from the loop's own limits.
+    /// </summary>
+    public HawtaSourceLimits PumpLimitsFor(string sourceKey, SnapshotTableDefinition table)
     {
         var own = PumpOverrides.GetValueOrDefault(sourceKey);
+        var all = PumpOverrides.GetValueOrDefault(table.Name);
         return new HawtaSourceLimits
         {
-            BatchSize = own?.BatchSize ?? BatchSize,
-            MaxInFlightRows = own?.MaxInFlightRows ?? MaxInFlightRows,
-            TimeLimit = own?.TimeLimitSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null,
+            BatchSize = own?.BatchSize ?? all?.BatchSize ?? BatchSize,
+            MaxInFlightRows = own?.MaxInFlightRows ?? all?.MaxInFlightRows ?? MaxInFlightRows,
+            TimeLimit = (own?.TimeLimitSeconds ?? all?.TimeLimitSeconds) is { } seconds ? TimeSpan.FromSeconds(seconds) : null,
         };
     }
 

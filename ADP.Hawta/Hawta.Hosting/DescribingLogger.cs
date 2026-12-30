@@ -5,6 +5,11 @@ namespace ShiftSoftware.ADP.Hawta.Hosting;
 /// <summary>Writes the app's own text of an exception into the message, and never the exception itself.</summary>
 internal sealed class DescribingLogger(ILogger inner, Func<Exception, string> describe) : ILogger
 {
+    /// <summary>The log for an error of the settings or of the estate's <see cref="IHawtaEstate.Build"/>: nothing is read yet, and a person needs its text.</summary>
+    public static ILogger BeforeAnythingIsRead(ILogger logger) => logger is DescribingLogger describing ? describing.Inner : logger;
+
+    private ILogger Inner => inner;
+
     public IDisposable? BeginScope<TState>(TState state) where TState : notnull => inner.BeginScope(state);
 
     public bool IsEnabled(LogLevel logLevel) => inner.IsEnabled(logLevel);

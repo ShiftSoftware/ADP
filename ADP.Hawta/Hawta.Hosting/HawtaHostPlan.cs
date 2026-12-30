@@ -63,7 +63,7 @@ public sealed class HawtaHostPlan
         }
 
         foreach (var notice in settings.Notices)
-            logger.Log(notice.Level, notice.Exception, "{Message}", notice.Message);
+            DescribingLogger.BeforeAnythingIsRead(logger).Log(notice.Level, notice.Exception, "{Message}", notice.Message);
 
         var context = new HawtaEstateContext { Configuration = configuration, Settings = settings, Services = services, Logger = logger };
         builder = estate();
@@ -78,13 +78,13 @@ public sealed class HawtaHostPlan
         .OrderBy(source => source.Key);
 
     // The start-up line shows the limits from the settings, and the engine uses the ones of the sources. The estate copies them,
-    // but not always for a destination of its own: another service can need other limits, on purpose. Then only a key of that
-    // source in PumpOverrides counts.
+    // but not always for a destination of its own: another service can need other limits, on purpose. Then only an entry for that
+    // source or its table counts.
     private void WarnAboutOtherLimits()
     {
         var others = Pumping
-            .Where(source => (source.Destination is null || Settings.PumpOverrides.ContainsKey(source.Key))
-                             && !Settings.PumpLimitsFor(source.Key).AreUsedBy(source))
+            .Where(source => (source.Destination is null || Settings.PumpOverrides.ContainsKey(source.Key) || Settings.PumpOverrides.ContainsKey(source.Table.Name))
+                             && !Settings.PumpLimitsFor(source.Key, source.Table).AreUsedBy(source))
             .Select(source => source.Key)
             .ToList();
         if (others.Count > 0)
@@ -93,10 +93,11 @@ public sealed class HawtaHostPlan
                 "the settings: {Sources}.", Settings.Section.Path, string.Join(", ", others));
 
         var unknown = Settings.PumpOverrides.Keys
-            .Except(Estate.Registry.Sources.Select(source => source.Key), StringComparer.OrdinalIgnoreCase).Order().ToList();
+            .Except(Estate.Registry.Sources.SelectMany(source => new[] { source.Key, source.Table.Name }), StringComparer.OrdinalIgnoreCase)
+            .Order().ToList();
         if (unknown.Count > 0)
             logger.LogWarning(
-                "{Host}: PumpOverrides has keys that no source has: {Keys}.", Settings.Section.Path, string.Join(", ", unknown));
+                "{Host}: PumpOverrides has keys that are no source and no table: {Keys}.", Settings.Section.Path, string.Join(", ", unknown));
     }
 
     internal SnapshotAgentOptions OptionsWith(IReadOnlyList<SnapshotScopedPublish> scopedPublishes) => new()

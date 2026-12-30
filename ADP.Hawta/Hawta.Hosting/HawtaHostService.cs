@@ -33,11 +33,14 @@ internal sealed class HawtaHostService(
         // web requests have ended, and the platform may end the process before that. Stopped at once, the loop hands the write
         // gate back, so the next process needs no wait.
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, lifetime.ApplicationStopping);
+        var errors = DescribingLogger.BeforeAnythingIsRead(logger);
         try
         {
             status.Set(HawtaHostState.Starting);
             if (HawtaHostPlan.Build(configuration, options, services, logger, estate, environment: null, out var builder, out var refusal) is { } plan)
             {
+                places.Take(host, plan.Settings);
+                errors = logger;
                 await RunAsync(plan, builder!, stop.Token);
                 status.Set(HawtaHostState.Stopped);
             }
@@ -54,7 +57,7 @@ internal sealed class HawtaHostService(
         catch (Exception exception)
         {
             status.Set(HawtaHostState.Failed, exception);
-            logger.LogError(exception,
+            errors.LogError(exception,
                 "{Host} failed to start and is staying DARK (the app itself is unaffected). " +
                 "Fix the configuration/environment and restart to bring the agent up.", host);
         }
@@ -63,7 +66,6 @@ internal sealed class HawtaHostService(
     private async Task RunAsync(HawtaHostPlan plan, IHawtaEstate estateBuilder, CancellationToken stoppingToken)
     {
         var settings = plan.Settings;
-        places.Take(host, settings);
         Directory.CreateDirectory(Path.GetDirectoryName(settings.WriteDatabasePath)!);
 
         // Wait for the publish place, however long that takes. Nothing is deleted or half started yet, so this is the safe place

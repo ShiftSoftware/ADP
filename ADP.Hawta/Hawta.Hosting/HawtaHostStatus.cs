@@ -52,7 +52,7 @@ public sealed class HawtaHostStatus
 
     /// <summary>
     /// <see cref="SnapshotAgentLoop.HasCompletedAServiceableCycle"/> of the loop: whether this process has worked once with the
-    /// gate held. It stays false while another process holds the gate. With <c>KeepGate</c> that is until the old process ends, so
+    /// gate held. It stays false while another process holds the gate, and after a silent end until the take-over. With <c>KeepGate</c> that is until the old process ends, so
     /// do not let a swap wait for this value then: the old process may end only after the swap.
     /// </summary>
     public bool HasCompletedAServiceableCycle => loop?.HasCompletedAServiceableCycle ?? false;
