@@ -16,5 +16,11 @@ copied rows of earlier days out of its write database once a day; see
   mechanisms and thirty illustrative scenarios with public source evidence and
   editable change briefs. Run locally without building the .NET library.
 - `Hawta/`: the library implementation.
-- `Hawta.Tests/`: library tests. From the repository root, run
-  `dotnet test ADP.Hawta/Hawta.Tests`.
+- `Hawta.Hosting/`: the package `ShiftSoftware.ADP.Hawta.Hosting`, which runs a
+  loop inside an app: `AddHawtaHost<TEstate>`. It reads the settings (they are
+  listed on `HawtaHostSettings`), waits for the publish place, starts and stops
+  the loop, and writes the log lines. The app writes only its `IHawtaEstate`: its
+  sources and its Cosmos account. One app may run several hosts.
+- `Hawta.Tests/` and `Hawta.Hosting.Tests/`: the tests. From the repository root,
+  run `dotnet test ADP.Hawta/Hawta.Tests` and
+  `dotnet test ADP.Hawta/Hawta.Hosting.Tests`.

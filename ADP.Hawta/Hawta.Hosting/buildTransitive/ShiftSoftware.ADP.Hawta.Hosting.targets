@@ -1,0 +1,73 @@
+<Project>
+
+	<!-- Ships DuckDB's azure extension with the app. DuckDB needs it to read az:// and otherwise downloads it at
+	     the first use, and that download is not atomic (duckdb/duckdb#3947): processes that start together break each
+	     other's files.
+
+	     Switch it on in the project that is PUBLISHED, and name the platform that the app runs on. The build machine can be
+	     another one:
+
+	       <HawtaShipDuckDbExtension>true</HawtaShipDuckDbExtension>
+	       <DuckDbExtensionPlatform>windows_amd64</DuckDbExtensionPlatform>
+
+	     A library cannot do this for the app: a file that a referenced project adds while it builds is not published. With
+	     a project reference to Hawta.Hosting, import this file by its path, because only a package brings it by itself.
+
+	     The version is the one of the DuckDB.NET package that the app really gets. -->
+
+	<UsingTask TaskName="HawtaGunzipFile" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+		<ParameterGroup>
+			<Source ParameterType="System.String" Required="true" />
+			<Destination ParameterType="System.String" Required="true" />
+		</ParameterGroup>
+		<Task>
+			<Using Namespace="System.IO" />
+			<Using Namespace="System.IO.Compression" />
+			<Code Type="Fragment" Language="cs"><![CDATA[
+Directory.CreateDirectory(Path.GetDirectoryName(Destination));
+using (var input = File.OpenRead(Source))
+using (var gzip = new GZipStream(input, CompressionMode.Decompress))
+using (var output = File.Create(Destination))
+    gzip.CopyTo(output);
+]]></Code>
+		</Task>
+	</UsingTask>
+
+	<!-- Before AssignTargetPaths: content that is added later is not copied. A build without internet goes on with a warning,
+	     and the app then downloads the extension itself. A missing version or platform stops the build. -->
+	<Target Name="HawtaShipDuckDbExtension" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolvePackageAssets"
+			Condition="'$(HawtaShipDuckDbExtension)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+		<ItemGroup>
+			<_HawtaDuckDbPackage Include="@(RuntimeCopyLocalItems)" Condition="'%(RuntimeCopyLocalItems.NuGetPackageId)' == 'DuckDB.NET.Data.Full'" />
+		</ItemGroup>
+		<PropertyGroup>
+			<_HawtaDuckDbPackageVersion>%(_HawtaDuckDbPackage.NuGetPackageVersion)</_HawtaDuckDbPackageVersion>
+			<DuckDbVersion Condition="'$(DuckDbVersion)' == '' and '$(_HawtaDuckDbPackageVersion)' != ''">v$([System.Text.RegularExpressions.Regex]::Match('$(_HawtaDuckDbPackageVersion)', '^\d+\.\d+\.\d+').Value)</DuckDbVersion>
+		</PropertyGroup>
+		<Error Condition="'$(DuckDbVersion)' == ''" Text="HawtaShipDuckDbExtension: this project gets no DuckDB.NET.Data.Full package, so the version of the extension is not known. Set DuckDbVersion, for example v2.0.1." />
+		<Error Condition="'$(DuckDbExtensionPlatform)' == ''" Text="HawtaShipDuckDbExtension: set DuckDbExtensionPlatform to the platform that the app runs on, for example windows_amd64 or linux_amd64." />
+		<PropertyGroup>
+			<_HawtaExtensionPath>duckdb-extensions/$(DuckDbVersion)/$(DuckDbExtensionPlatform)</_HawtaExtensionPath>
+			<_HawtaExtensionFolder>$(BaseIntermediateOutputPath)$(_HawtaExtensionPath)</_HawtaExtensionFolder>
+			<_HawtaExtensionFile>$(_HawtaExtensionFolder)/azure.duckdb_extension</_HawtaExtensionFile>
+		</PropertyGroup>
+		<DownloadFile
+			SourceUrl="https://extensions.duckdb.org/$(DuckDbVersion)/$(DuckDbExtensionPlatform)/azure.duckdb_extension.gz"
+			DestinationFolder="$(_HawtaExtensionFolder)"
+			DestinationFileName="azure.duckdb_extension.gz"
+			Retries="3"
+			Condition="!Exists('$(_HawtaExtensionFile)')"
+			ContinueOnError="WarnAndContinue" />
+		<HawtaGunzipFile
+			Source="$(_HawtaExtensionFile).gz"
+			Destination="$(_HawtaExtensionFile)"
+			Condition="Exists('$(_HawtaExtensionFile).gz')"
+			ContinueOnError="WarnAndContinue" />
+		<Delete Files="$(_HawtaExtensionFile).gz" ContinueOnError="WarnAndContinue" />
+		<ItemGroup Condition="Exists('$(_HawtaExtensionFile)')">
+			<Content Include="$(_HawtaExtensionFile)" Link="$(_HawtaExtensionPath)/azure.duckdb_extension"
+					 CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+		</ItemGroup>
+	</Target>
+
+</Project>

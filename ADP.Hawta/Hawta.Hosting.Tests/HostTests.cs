@@ -1,0 +1,379 @@
+using System.Collections.Concurrent;
+using DuckDB.NET.Data;
+using Microsoft.Azure.Cosmos;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Xunit;
+
+namespace ShiftSoftware.ADP.Hawta.Hosting.Tests;
+
+/// <summary>Hosts that run for real, in folders, through <c>AddHawtaHost</c>.</summary>
+public sealed class HostTests : IDisposable
+{
+    private readonly string root = Directory.CreateTempSubdirectory("hawta-host-").FullName;
+    private readonly Lines log = new();
+
+    public void Dispose()
+    {
+        try { Directory.Delete(root, recursive: true); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    // ---- Estates
+
+    private static SourceRegistry OneSource(string tableName, params string[] codes)
+    {
+        var table = new SnapshotTableDefinition(tableName, [new SnapshotColumn("Code", "VARCHAR")]);
+        var key = tableName.ToLowerInvariant();
+        return new SourceRegistry([new SnapshotSource
+        {
+            Key = key,
+            RecordIdentity = SourceRecordIdentityDescriptor.LogicalKey("Code"),
+            Table = table,
+            Cadence = TimeSpan.FromMinutes(5),
+            Ingest = context =>
+            {
+                var staging = context.Store.CreateStagingTable(table);
+                using var insert = context.Store.Connection.CreateCommand();
+                insert.CommandText =
+                    $"""
+                    INSERT INTO {staging.QualifiedName} ("Code", "_PrimaryKey", "_RowHash", "_SourceModified")
+                    SELECT "Code", "Code", {RowHash.Expression(["Code"])}, NULL
+                    FROM (VALUES {string.Join(", ", codes.Select(code => $"('{code}')"))}) AS rows("Code")
+                    """;
+                insert.ExecuteNonQuery();
+
+                return SnapshotMerge.Execute(context.Store, table, staging, new SnapshotMergeOptions { Source = key, DeletesEnabled = true });
+            },
+        }]);
+    }
+
+    private class Estate : IHawtaEstate
+    {
+        protected virtual string Table => "First";
+
+        public virtual HawtaEstate Build(HawtaEstateContext context) => new() { Registry = OneSource(Table, "A", "B"), Cosmos = null };
+
+        public void OnStarting(HawtaEstate estate, HawtaEstateContext context) =>
+            context.Logger.LogInformation("Own start-up line of {Table}", Table);
+    }
+
+    private sealed class SecondEstate : Estate
+    {
+        protected override string Table => "Second";
+    }
+
+    // ---- A host in an app
+
+    [Fact]
+    public async Task AHost_ReadsAndPublishes_AndStopsWhenTheAppBeginsToStop()
+    {
+        using var app = App(services => services.AddHawtaHost<Estate>(Names("First")), Settings("First"));
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        await Published("First");
+
+        // Not StopAsync, which also cancels the services: only the first sign that the app stops.
+        app.Services.GetRequiredService<IHostApplicationLifetime>().StopApplication();
+        var service = Assert.Single(Hosts(app));
+        await service.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+        Assert.True(service.ExecuteTask.IsCompletedSuccessfully);
+        Assert.Contains(log.Written, line => line.Message.StartsWith("First starting: 1 sources (1 enabled: first; pumping: (none))", StringComparison.Ordinal));
+        Assert.Contains(log.Written, line => line.Message == "Own start-up line of First");
+        Assert.DoesNotContain(log.Written, line => line.Level >= LogLevel.Error);
+        await app.StopAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task TwoHosts_RunSideBySide()
+    {
+        using var app = App(
+            services => services.AddHawtaHost<Estate>(Names("First")).AddHawtaHost<SecondEstate>(Names("Second")),
+            Settings("First"), Settings("Second"));
+
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        await Task.WhenAll(Published("First"), Published("Second"));
+        await app.StopAsync(TestContext.Current.CancellationToken);
+
+        Assert.DoesNotContain(log.Written, line => line.Level >= LogLevel.Error);
+        Assert.True(File.Exists(Path.Combine(root, "First.duckdb")) && File.Exists(Path.Combine(root, "Second.duckdb")));
+    }
+
+    [Theory]
+    [InlineData("Same", "B", "b.duckdb")]
+    [InlineData("B", "SameCleanup", "b.duckdb")]
+    [InlineData("B", "BCleanup", "same.duckdb")]
+    public void TwoHosts_CannotShareASectionOrAWriteDatabase(string section, string cleanup, string file)
+    {
+        static HawtaHostOptions Options(string section, string cleanup, string file) =>
+            new() { Section = section, CleanupSection = cleanup, DefaultSnapshotName = section, DefaultWriteDatabaseFile = file };
+        var services = new ServiceCollection().AddHawtaHost<Estate>(Options("same", "samecleanup", "SAME.duckdb"));
+
+        Assert.Throws<InvalidOperationException>(() => services.AddHawtaHost<SecondEstate>(Options(section, cleanup, file)));
+    }
+
+    private sealed class FailingConstructor : IHawtaEstate
+    {
+        public FailingConstructor() => throw new InvalidOperationException("The estate's constructor failed.");
+        public HawtaEstate Build(HawtaEstateContext context) => throw new NotSupportedException();
+    }
+
+    private sealed class FailingBuild : IHawtaEstate
+    {
+        public HawtaEstate Build(HawtaEstateContext context) => throw new InvalidOperationException("The estate failed.");
+    }
+
+    [Fact]
+    public async Task AHostThatCannotStart_StaysOff_AndTheAppGoesOn()
+    {
+        var wrong = Settings("WrongSetting");
+        wrong["WrongSetting:IngestDegree"] = "0";
+        var ungated = Settings("Ungated");
+        ungated["Ungated:AllowUngated"] = "false";
+        using var app = App(
+            services => services
+                .AddHawtaHost<Estate>(Names("WrongSetting"))
+                .AddHawtaHost<Estate>(Names("Ungated"))
+                .AddHawtaHost<FailingConstructor>(Names("FailingConstructor"))
+                .AddHawtaHost<FailingBuild>(Names("FailingBuild"))
+                .AddHawtaHost<Estate>(Names("SwitchedOff")),
+            wrong, ungated, Settings("FailingConstructor"), Settings("FailingBuild"));
+
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        await Task.WhenAll(Hosts(app).Select(service => service.ExecuteTask!))
+            .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+        Assert.False(app.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.IsCancellationRequested);
+        var errors = log.Written.Where(line => line.Level == LogLevel.Error).Select(line => line.Message).ToList();
+        Assert.Equal(4, errors.Count);
+        Assert.Contains(errors, message => message.StartsWith("Ungated:Enabled is set but no GateConnectionString", StringComparison.Ordinal));
+        foreach (var host in new[] { "WrongSetting", "FailingConstructor", "FailingBuild" })
+            Assert.Contains(errors, message => message.StartsWith($"{host} failed to start and is staying DARK", StringComparison.Ordinal));
+        Assert.Contains(log.Written, line => line.Message.StartsWith("SwitchedOff is disabled", StringComparison.Ordinal));
+        Assert.Empty(Directory.GetFiles(root, "*.duckdb"));
+        await app.StopAsync(TestContext.Current.CancellationToken);
+    }
+
+    private sealed class ScopedEstate : Estate
+    {
+        public override HawtaEstate Build(HawtaEstateContext context)
+        {
+            SnapshotScopedPublish Set(string name, string table) => new()
+            {
+                SnapshotName = name, PublishDirectory = context.Settings.PublishDirectory + "-" + name, Tables = [table],
+            };
+            return new()
+            {
+                Registry = OneSource("First", "A"), Cosmos = null, ScopedPublishes = [Set("wrong", "NoSuchTable"), Set("right", "First")],
+            };
+        }
+    }
+
+    [Fact]
+    public async Task AScopedPublishThatTheEngineRefuses_IsLeftOut_AndTheRestRuns()
+    {
+        using var app = App(services => services.AddHawtaHost<ScopedEstate>(Names("First")), Settings("First"));
+        await app.StartAsync(TestContext.Current.CancellationToken);
+        await Published("First");
+        await app.StopAsync(TestContext.Current.CancellationToken);
+
+        var error = Assert.Single(log.Written, line => line.Level == LogLevel.Error);
+        Assert.StartsWith("First: the scoped publish 'wrong' is misconfigured and is switched OFF for this run.", error.Message);
+        Assert.Contains(log.Written, line => line.Message.StartsWith("First scoped publishes: 'right' at ", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("true")]
+    [InlineData(null)]
+    public async Task TheWriteDatabaseOfTheLastRun_IsDeletedOnlyWithWipeOnStart(string? wipeOnStart)
+    {
+        long TablesOfTheLastRun(string sql)
+        {
+            using var connection = new DuckDBConnection($"DataSource={Path.Combine(root, "First.duckdb")}");
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = sql + "SELECT count(*) FROM duckdb_tables() WHERE table_name = 'of_the_last_run'";
+            return Convert.ToInt64(command.ExecuteScalar());
+        }
+
+        TablesOfTheLastRun("CREATE TABLE of_the_last_run (id INTEGER); ");
+        Assert.Equal(1, TablesOfTheLastRun(""));
+        var settings = Settings("First");
+        settings["First:WipeOnStart"] = wipeOnStart;
+        using (var app = App(services => services.AddHawtaHost<Estate>(Names("First")), settings))
+        {
+            await app.StartAsync(TestContext.Current.CancellationToken);
+            await Published("First");
+            await app.StopAsync(TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal(wipeOnStart is null ? 1 : 0, TablesOfTheLastRun(""));
+        Assert.Equal(wipeOnStart is null, log.Written.Any(line =>
+            line.Level == LogLevel.Warning && line.Message.StartsWith("First: NOT wiping", StringComparison.Ordinal)));
+    }
+
+    // ---- The plan
+
+    /// <summary>For an app that holds clients of two accounts, as one does while it moves from one to the other.</summary>
+    private sealed class TwoAccounts([FromKeyedServices("new")] CosmosClient target) : IHawtaEstate
+    {
+        public HawtaEstate Build(HawtaEstateContext context) => new()
+        {
+            Registry = OneSource("First", "A"),
+            Cosmos = target,
+            ConfigureConnection = connection =>
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = "CREATE TEMP TABLE limit_when_the_estate_was_asked AS SELECT current_setting('memory_limit') AS value";
+                command.ExecuteNonQuery();
+            },
+        };
+    }
+
+    private static ServiceProvider BothAccounts()
+    {
+        return new ServiceCollection()
+            .AddSingleton(_ => Client("old"))
+            .AddKeyedSingleton("new", (_, _) => Client("new"))
+            .BuildServiceProvider();
+
+        static CosmosClient Client(string name) => new($"https://{name}.made-up.invalid", Convert.ToBase64String("made-up"u8.ToArray()));
+    }
+
+    [Fact]
+    public void TheLoopGetsTheAccountThatTheEstateNames()
+    {
+        using var services = BothAccounts();
+
+        var plan = Plan(Settings("First"), () => ActivatorUtilities.CreateInstance<TwoAccounts>(services), services)!;
+
+        Assert.Equal(new Uri("https://new.made-up.invalid/"), plan.Estate.Cosmos!.Endpoint);
+    }
+
+    [Fact]
+    public void TheMemoryLimit_IsSetBeforeTheEstatesOwnFunctions()
+    {
+        using var services = BothAccounts();
+        var settings = Settings("First");
+        settings["First:DuckDbMemoryLimit"] = "512MiB";
+        var plan = Plan(settings, () => ActivatorUtilities.CreateInstance<TwoAccounts>(services), services)!;
+        using var connection = new DuckDBConnection("DataSource=:memory:");
+        connection.Open();
+
+        plan.Options.ConfigureStoreConnection!(connection);
+
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT value FROM limit_when_the_estate_was_asked";
+        Assert.Equal("512.0 MiB", command.ExecuteScalar());
+    }
+
+    [Fact]
+    public void ThePlan_TouchesNothing()
+    {
+        var settings = Settings("First");
+        settings["First:WipeOnStart"] = "true";
+        File.WriteAllText(Path.Combine(root, "First.duckdb"), "kept");
+
+        Assert.True(Plan(settings, () => new Estate())!.Settings.WipesWriteDatabase);
+
+        Assert.Equal("First.duckdb", Path.GetFileName(Assert.Single(Directory.GetFileSystemEntries(root))));
+    }
+
+    [Fact]
+    public void KeepGate_NeedsTheTakeOver_AndBringsTheCleanup()
+    {
+        HawtaHostPlan With(params (string Key, string Value)[] values)
+        {
+            log.Written.Clear();
+            var settings = Settings("First");
+            settings["First:GateConnectionString"] = "UseDevelopmentStorage=true";
+            settings["First:KeepGate"] = "true";
+            foreach (var (key, value) in values)
+                settings[key] = value;
+            return Plan(settings, () => new Estate())!;
+        }
+
+        int Errors() => log.Written.Count(line => line.Level == LogLevel.Error);
+
+        var kept = With(("FirstCleanup:CadenceMinutes", "10"), ("FirstCleanup:MinimumAgeMinutes", "60"));
+        Assert.Equal((true, true, TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(60), 0),
+            (kept.Options.KeepGate, kept.Settings.AllowsReadsBetweenCycles, kept.Options.CleanupCadence, kept.Options.CleanupMinimumAge, Errors()));
+
+        // A wrong cleanup setting must not stop the loop.
+        var wrongCleanup = With(("FirstCleanup:MinimumAgeMinutes", "0"));
+        Assert.Equal((true, TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(45), 1),
+            (wrongCleanup.Options.KeepGate, wrongCleanup.Options.CleanupCadence, wrongCleanup.Options.CleanupMinimumAge, Errors()));
+
+        // Nor must KeepGate without the take-over, on the way back from a step.
+        var noTakeOver = With(("First:GateTakeOverAfterMinutes", "0"));
+        Assert.Equal((false, false, 1), (noTakeOver.Options.KeepGate, noTakeOver.Settings.AllowsReadsBetweenCycles, Errors()));
+
+        var noGate = With(("First:GateConnectionString", ""));
+        Assert.Equal((false, true, 1), (noGate.Options.KeepGate, noGate.Settings.AllowsReadsBetweenCycles, Errors()));
+    }
+
+    // ---- Helpers
+
+    private static HawtaHostOptions Names(string name) => new()
+    {
+        Section = name,
+        CleanupSection = name + "Cleanup",
+        DefaultSnapshotName = name.ToLowerInvariant(),
+        DefaultWriteDatabaseFile = name + ".duckdb",
+    };
+
+    private Dictionary<string, string?> Settings(string name) => new()
+    {
+        [$"{name}:Enabled"] = "true",
+        [$"{name}:AllowUngated"] = "true",
+        [$"{name}:WriteDatabasePath"] = Path.Combine(root, name + ".duckdb"),
+        [$"{name}:PublishDirectory"] = Path.Combine(root, name + "-published"),
+    };
+
+    private HawtaHostPlan? Plan(Dictionary<string, string?> settings, Func<IHawtaEstate> estate, IServiceProvider? services = null) =>
+        HawtaHostPlan.Build(
+            new ConfigurationBuilder().AddInMemoryCollection(settings).Build(), Names("First"),
+            services ?? new ServiceCollection().BuildServiceProvider(), log, estate, _ => null);
+
+    private IHost App(Action<IServiceCollection> add, params Dictionary<string, string?>[] settings)
+    {
+        var builder = new HostApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
+        foreach (var part in settings)
+            builder.Configuration.AddInMemoryCollection(part);
+        builder.Logging.AddProvider(log);
+        add(builder.Services);
+        return builder.Build();
+    }
+
+    private static List<HawtaHostService> Hosts(IHost app) => [.. app.Services.GetServices<IHostedService>().OfType<HawtaHostService>()];
+
+    private async Task Published(string name)
+    {
+        var place = Path.Combine(root, name + "-published");
+        var until = DateTime.UtcNow.AddSeconds(30);
+        PublishedSnapshot? published = null;
+        while (!Directory.Exists(place) || (published = PublishedSnapshot.ReadNewest(place, name.ToLowerInvariant())) is null)
+        {
+            Assert.True(DateTime.UtcNow < until, "Nothing was published. " + string.Join(" | ", log.Written.Select(line => line.Message)));
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal([name], published.Tables.Select(table => table.Table));
+    }
+
+    private sealed class Lines : ILoggerProvider, ILogger
+    {
+        public ConcurrentQueue<(LogLevel Level, string Message)> Written { get; } = new();
+
+        public ILogger CreateLogger(string categoryName) => this;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Dispose() { }
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Written.Enqueue((logLevel, formatter(state, exception)));
+    }
+}
