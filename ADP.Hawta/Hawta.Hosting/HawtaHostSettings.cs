@@ -83,8 +83,12 @@ public sealed class HawtaHostSettings
     public HawtaSourceLimits PumpLimitsFor(string sourceKey)
     {
         var own = PumpOverrides.GetValueOrDefault(sourceKey);
-        return new(own?.BatchSize ?? BatchSize, own?.MaxInFlightRows ?? MaxInFlightRows,
-            own?.TimeLimitSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null);
+        return new HawtaSourceLimits
+        {
+            BatchSize = own?.BatchSize ?? BatchSize,
+            MaxInFlightRows = own?.MaxInFlightRows ?? MaxInFlightRows,
+            TimeLimit = own?.TimeLimitSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null,
+        };
     }
 
     public required int IngestDegree { get; init; }

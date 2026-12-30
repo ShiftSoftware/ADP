@@ -11,7 +11,22 @@ public sealed record HawtaPumpLimits(int? BatchSize = null, int? MaxInFlightRows
 /// The limits that count for one source: for its <see cref="SnapshotSource.ReplicationBatchSize"/>,
 /// <see cref="SnapshotSource.ReplicationMaxInFlightRows"/> and <see cref="SnapshotSource.ReplicationTimeLimit"/>.
 /// </summary>
-public sealed record HawtaSourceLimits(int BatchSize, int MaxInFlightRows, TimeSpan? TimeLimit);
+public sealed class HawtaSourceLimits
+{
+    internal HawtaSourceLimits()
+    {
+    }
+
+    public required int BatchSize { get; init; }
+    public required int MaxInFlightRows { get; init; }
+
+    /// <summary>Null: the settings name none, so the estate may set its own.</summary>
+    public required TimeSpan? TimeLimit { get; init; }
+
+    internal bool AreUsedBy(SnapshotSource source) =>
+        source.ReplicationBatchSize == BatchSize && source.ReplicationMaxInFlightRows == MaxInFlightRows
+        && (TimeLimit is null || source.ReplicationTimeLimit == TimeLimit);
+}
 
 /// <summary>
 /// Reads one group of settings at a time. A part of the app that needs only one of them, such as a report that reads the

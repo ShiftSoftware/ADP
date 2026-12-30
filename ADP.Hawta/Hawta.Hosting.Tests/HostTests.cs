@@ -332,7 +332,9 @@ public sealed class HostTests : IDisposable
     [Fact]
     public async Task AnEstateThatCannotPrepareYet_IsAskedAgain_AndTheStatusSaysWhyItWaits()
     {
-        using var app = App(services => services.AddHawtaHost<PreparesAtTheThirdTry>(Names("First")), Settings("First"));
+        var settings = Settings("First");
+        settings["First:WipeOnStart"] = "true";
+        using var app = App(services => services.AddHawtaHost<PreparesAtTheThirdTry>(Names("First")), settings);
         var status = app.Services.GetRequiredService<HawtaHostStatus>();
         Assert.Single(Hosts(app)).RetryAfter = TimeSpan.FromMilliseconds(50);
         File.WriteAllText(Path.Combine(root, "First.duckdb.wal"), "of the last run");
@@ -342,16 +344,47 @@ public sealed class HostTests : IDisposable
 
         Assert.Equal((HawtaHostState.Starting, "The time is over."), (status.State, status.Failure?.Message));
         Assert.Equal((null, false), (status.BootStartedAt, status.HasCompletedAServiceableCycle));
-        Assert.True(File.Exists(Path.Combine(root, "First.duckdb.wal")) && !File.Exists(Path.Combine(root, "First.duckdb")));
+        bool Wiped() => log.Written.Any(line => line.Message.Contains("deleting the previous write DB", StringComparison.Ordinal));
+        Assert.Equal((false, "of the last run"), (Wiped(), File.ReadAllText(Path.Combine(root, "First.duckdb.wal"))));
         Assert.Equal(2, log.Written.Count(line => line.Level == LogLevel.Error));
         Assert.All(log.Written.Where(line => line.Level == LogLevel.Error),
             line => Assert.StartsWith("First: the estate could not prepare itself", line.Message, StringComparison.Ordinal));
 
-        File.Delete(Path.Combine(root, "First.duckdb.wal"));
         PreparesAtTheThirdTry.ThirdTry.SetResult();
         await Until(() => status.HasCompletedAServiceableCycle);
-        Assert.Equal((HawtaHostState.Running, null), (status.State, status.Failure));
+        Assert.Equal((HawtaHostState.Running, null, true), (status.State, status.Failure, Wiped()));
         Assert.InRange(status.BootStartedAt!.Value, DateTime.UtcNow.AddMinutes(-1), DateTime.UtcNow);
+        await app.StopAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task APublishPlaceThatDoesNotAnswer_IsTriedAgain_AndAStopDoesNotWaitForTheNextTry()
+    {
+        // A file in the place of the folder.
+        var place = Path.Combine(root, "First-published");
+        File.WriteAllText(place, "");
+        async Task<HawtaHostStatus> Start(IHost app)
+        {
+            var status = app.Services.GetRequiredService<HawtaHostStatus>();
+            await app.StartAsync(TestContext.Current.CancellationToken);
+            await Until(() => status.Failure is not null);
+            Assert.Equal(HawtaHostState.Starting, status.State);
+            return status;
+        }
+
+        using (var stopped = App(services => services.AddHawtaHost<Estate>(Names("First")), Settings("First")))
+        {
+            var status = await Start(stopped);
+            await stopped.StopAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
+            Assert.Equal((HawtaHostState.Stopped, null), (status.State, status.Failure));
+        }
+
+        using var app = App(services => services.AddHawtaHost<Estate>(Names("First")), Settings("First"));
+        Assert.Single(Hosts(app)).RetryAfter = TimeSpan.FromMilliseconds(50);
+        await Start(app);
+        File.Delete(place);
+        await Published("First");
+        Assert.DoesNotContain(log.Written, line => line.Level >= LogLevel.Error);
         await app.StopAsync(TestContext.Current.CancellationToken);
     }
 
@@ -564,13 +597,13 @@ public sealed class HostTests : IDisposable
             SnapshotSource Source(string name, IReplicationDestination? own = null)
             {
                 var from = OneSource(name, "A").Sources[0];
-                var limits = own is not null ? new(7, 1, null) : copies ? context.Settings.PumpLimitsFor(from.Key) : new HawtaSourceLimits(1000, 1, null);
+                var limits = own is null && copies ? context.Settings.PumpLimitsFor(from.Key) : null;
                 return new SnapshotSource
                 {
                     Key = from.Key, RecordIdentity = from.RecordIdentity, Table = from.Table, Cadence = from.Cadence, Ingest = from.Ingest,
                     Destination = own, Families = own is null ? [new CosmosFamilyMapping { Family = name, Database = "Data", Container = name, Map = _ => throw new NotSupportedException() }] : null,
-                    ReplicationBatchSize = limits.BatchSize, ReplicationMaxInFlightRows = limits.MaxInFlightRows,
-                    ReplicationTimeLimit = limits.TimeLimit,
+                    ReplicationBatchSize = limits?.BatchSize ?? (own is null ? 1000 : 7), ReplicationMaxInFlightRows = limits?.MaxInFlightRows ?? 1,
+                    ReplicationTimeLimit = limits?.TimeLimit,
                 };
             }
 
@@ -590,7 +623,7 @@ public sealed class HostTests : IDisposable
             var plan = Plan(settings, () => new Sending(copies))!;
             if (copies)
                 Assert.Equal((20, 4, TimeSpan.FromSeconds(9)), Limits(plan, "second"));
-            return [.. log.Written.Where(line => line.Level == LogLevel.Warning && line.Message.Contains("other limits", StringComparison.Ordinal)).Select(line => line.Message)];
+            return [.. log.Written.Where(line => line.Level == LogLevel.Warning && line.Message.Contains("PumpOverrides", StringComparison.Ordinal)).Select(line => line.Message)];
         }
 
         static (int, int, TimeSpan?) Limits(HawtaHostPlan plan, string key)
@@ -603,9 +636,14 @@ public sealed class HostTests : IDisposable
         var own = new[] { ("First:PumpOverrides:SECOND:BatchSize", "20"), ("First:PumpOverrides:SECOND:TimeLimitSeconds", "9") };
 
         Assert.Empty(Warnings(copies: true, [loop, .. own]));
-        Assert.Contains(" do not apply to first, second: ", Assert.Single(Warnings(copies: false, [loop, .. own])));
-        Assert.Contains(" do not apply to second: ", Assert.Single(Warnings(copies: false, own)));
         Assert.Empty(Warnings(copies: false));
+        Assert.Collection(Warnings(copies: false, [loop, .. own]),
+            line => Assert.EndsWith(" in the settings: first, second.", line, StringComparison.Ordinal),
+            line => Assert.Contains(" keys in PumpOverrides: SECOND. ", line, StringComparison.Ordinal));
+
+        // A mistyped key, and the key of a source that has its own limits.
+        Assert.Contains(" keys in PumpOverrides: own, secnd. ", Assert.Single(Warnings(copies: true,
+            [loop, .. own, ("First:PumpOverrides:secnd:BatchSize", "30"), ("First:PumpOverrides:own:BatchSize", "40")])));
     }
 
     [Fact]

@@ -42,7 +42,8 @@ public sealed class HawtaEstateContext
 
 /// <summary>
 /// Builds the estate of one host. The class is created when the loop starts, with its constructor arguments from the app's
-/// services. An exception from it is logged and leaves the loop off. The app itself goes on.
+/// services. An exception from the constructor, <see cref="Build"/> or <see cref="OnStarting"/> is logged and leaves the loop
+/// off. The app itself goes on.
 /// <para>It lives as long as the app and the host never disposes it. A scoped service needs a scope of the estate's own.</para>
 /// </summary>
 public interface IHawtaEstate
@@ -50,8 +51,9 @@ public interface IHawtaEstate
     /// <summary>
     /// Called once, before anything is contacted or deleted. It must not contact a server either.
     /// <para>The engine takes the limits for sending from each source and not from the settings. So give every source its
-    /// <see cref="HawtaHostSettings.PumpLimitsFor"/>. The host warns about a source with other limits when it sends to Cosmos. A
-    /// source with a <see cref="SnapshotSource.Destination"/> of the estate's own can have its own limits.</para>
+    /// <see cref="HawtaHostSettings.PumpLimitsFor"/>. All sources of one table need the same limits, so use one key for all of
+    /// them: the registry refuses a table whose sources differ. The host warns about a source with other limits when it sends to
+    /// Cosmos. A source with a <see cref="SnapshotSource.Destination"/> of the estate's own can have its own limits.</para>
     /// </summary>
     HawtaEstate Build(HawtaEstateContext context);
 
@@ -59,8 +61,8 @@ public interface IHawtaEstate
     /// Called when the publish place answers and before anything is deleted or started. It may contact servers and wait. After an
     /// exception the host waits 30 seconds and calls it again, until it works, so it must be safe to call more than once. The
     /// write gate is not taken yet: during a release, the old process may still work.
-    /// <para>The containers of the publish place, the write gate and the run log must exist before the app starts. This method is
-    /// too late to make the first one, because the host waits for it before the call.</para>
+    /// <para>Nothing here creates a storage container: not for the publish place, a scoped publish, the write gate or the run log.
+    /// This method is too late to make the first one, because the host waits for it before the call.</para>
     /// </summary>
     Task PrepareAsync(HawtaEstate estate, HawtaEstateContext context, CancellationToken cancellationToken) => Task.CompletedTask;
 

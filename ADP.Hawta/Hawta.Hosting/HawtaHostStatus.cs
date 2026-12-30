@@ -10,7 +10,8 @@ public enum HawtaHostState
 
     /// <summary>
     /// Reads its settings, waits for the publish place or prepares the estate. With a <see cref="HawtaHostStatus.Failure"/>, the
-    /// last try of one of these failed, and the host tries again.
+    /// place did not answer or the estate could not prepare itself. The host tries again, for as long as that takes, so a health
+    /// page must look at the failure too and not only for <see cref="Failed"/>.
     /// </summary>
     Starting,
 
@@ -51,7 +52,8 @@ public sealed class HawtaHostStatus
 
     /// <summary>
     /// <see cref="SnapshotAgentLoop.HasCompletedAServiceableCycle"/> of the loop: whether this process has worked once with the
-    /// gate held. A warm-up before a swap waits for this and not for <see cref="HawtaHostState.Running"/>.
+    /// gate held. It stays false while another process holds the gate. With <c>KeepGate</c> that is until the old process ends, so
+    /// do not let a swap wait for this value then: the old process may end only after the swap.
     /// </summary>
     public bool HasCompletedAServiceableCycle => loop?.HasCompletedAServiceableCycle ?? false;
 
