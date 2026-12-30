@@ -12,6 +12,7 @@ namespace ShiftSoftware.ADP.Hawta;
 /// </summary>
 public sealed class CosmosDocument
 {
+    /// <summary>The pump refuses an id with a '/', '\', '?' or '#'. Use <see cref="CosmosDocumentId.From"/> for an id with text from a source.</summary>
     public required string Id { get; init; }
 
     /// <summary>
