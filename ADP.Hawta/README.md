@@ -13,11 +13,18 @@ copied rows of earlier days out of its write database once a day; see
 `SnapshotRunLog`.
 
 **Document ids.** Cosmos stores a document whose id has a `/`, `\`, `?` or `#`, but a delete, a read or a patch that
-names it by that id can fail. With `/` it always does. So the pump does not write such a document: the row stops with
-an error, and the other rows go on. For an id with text from a source, such as a part number, use
-`CosmosDocumentId.From(text)` in the mapping. It puts a `|` for each of these characters. Code that reads the document
-by its id must use the same function. A document that already has a `/` in its id stays until it is deleted in another
-way, for example by a stored procedure that deletes by the document's `_self` link.
+names it by that id can fail. With `/` it always does. So the pump does not write such a document: the row fails with
+an error and sends none of its documents, and the other rows go on. For an id with text from a source, such as a part
+number, use `CosmosDocumentId.From(text)` in the mapping. It puts a `|` for each of these characters. Code that reads the
+document by its id must use the same function.
+
+- **Fix the mapping before the upgrade, or with it.** A document that already has such an id stays as it is until its row
+  changes. Then the row is refused, and the document keeps its old values.
+- **A row that failed 5 times has stopped.** After the mapping is fixed, call `SnapshotStore.ResetReplicationFailures`.
+- **A document that already has a `/` in its id** needs two steps. Delete it in another way, for example with a stored
+  procedure that deletes by the document's `_self` link. Then clear the row's `_ReplicationStamp`: it still names the old
+  id, and the pump sends the new document only after that delete succeeds. When the client does not send in bulk, the
+  delete gets a 404, which counts as done, so the old document stays with no error.
 
 - [Engineering Explorer](Explorer/README.md): an interactive overview, eight
   mechanisms and thirty illustrative scenarios with public source evidence and

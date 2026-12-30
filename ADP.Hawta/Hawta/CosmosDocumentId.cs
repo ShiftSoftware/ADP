@@ -2,8 +2,8 @@ namespace ShiftSoftware.ADP.Hawta;
 
 /// <summary>
 /// The id of a Cosmos document. Cosmos stores a document whose id has a '/', '\', '?' or '#', but a request that names it
-/// by that id can fail: a delete, a read or a patch. With '/' it always does; with '\' and '#' it does when the client is in
-/// Gateway mode. So a mapping makes the id with <see cref="From"/>, and the pump refuses to write an id that still has one.
+/// by that id can fail: a delete, a read or a patch. With '/' it always does; with the others it depends on the client's
+/// mode. So a mapping makes the id with <see cref="From"/>, and the pump refuses to write an id that still has one.
 /// </summary>
 public static class CosmosDocumentId
 {
@@ -11,7 +11,8 @@ public static class CosmosDocumentId
 
     /// <summary>
     /// The text with a '|' for each of the four characters. For an id with text from a source, such as a part number:
-    /// "265/65 R17" becomes "265|65 R17". Keep the text itself in a field of the document.
+    /// "265/65 R17" becomes "265|65 R17". Keep the text itself in a field of the document. Two texts that differ only in
+    /// these characters get the same id.
     /// </summary>
     public static string From(string text) => string.Join('|', text.Split(Restricted));
 

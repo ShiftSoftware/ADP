@@ -65,28 +65,73 @@ public sealed class CosmosDocumentIdTests : IDisposable
         Assert.Equal(["delete 265/65 R17", "upsert 265|65 R17"], container.Calls);
     }
 
-    private Task<ReplicationRunResult> Pump(Func<string, string> id) =>
+    [Fact]
+    public async Task ADocumentWrittenBeforeTheRule_IsNotRefused_WhileItDoesNotChange()
+    {
+        snapshot.Merge([("265/65 R17", "tire", 1)]);
+        var document = Document("265/65 R17", "tire", id => id);
+        var stamp = new ReplicationStamp();
+        stamp.Families["Widget"] = ReplicationStamp.ToCoordinates(document, CosmosDocHash.Compute(document));
+        snapshot.Store.Execute("UPDATE data.\"Widget\" SET \"_ReplicationStamp\" = ?", stamp.ToJson());
+
+        var unchanged = await Pump(id => id);
+
+        Assert.Equal(0, unchanged.Failed);
+        Assert.Empty(container.Calls);
+        Assert.Equal(0, snapshot.Store.CountDirtyRows(snapshot.Table));
+
+        snapshot.Merge([("265/65 R17", "winter tire", 1)]);
+        Assert.Equal(1, (await Pump(id => id)).Failed);
+        Assert.Empty(container.Calls);
+    }
+
+    [Fact]
+    public async Task OneRestrictedId_StopsEveryDocumentOfItsRow()
+    {
+        snapshot.Merge([("265/65 R17", "tire", 1)]);
+
+        var result = await Pump(Family("Safe", CosmosDocumentId.From), Family("Widget", id => id));
+
+        Assert.Equal((0, 1), (result.Upserted, result.Failed));
+        Assert.Empty(container.Calls);
+    }
+
+    [Fact]
+    public async Task AStoppedRow_GoesAgain_WhenTheMappingIsFixedAndItsFailuresAreReset()
+    {
+        snapshot.Merge([("265/65 R17", "tire", 1)]);
+        for (var attempt = 0; attempt < 5; attempt++)
+            await Pump(id => id);
+
+        await Pump(CosmosDocumentId.From);
+        Assert.Empty(container.Calls);
+
+        Assert.Equal(1, snapshot.Store.ResetReplicationFailures(snapshot.Table));
+        await Pump(CosmosDocumentId.From);
+        Assert.Equal(["upsert 265|65 R17"], container.Calls);
+    }
+
+    private Task<ReplicationRunResult> Pump(Func<string, string> id) => Pump(Family("Widget", id));
+
+    private Task<ReplicationRunResult> Pump(params CosmosFamilyMapping[] families) =>
         new CosmosSnapshotReplicator(new SnapshotReplicationStateStore(snapshot.Store), container).RunOnceAsync(
-            new CosmosSnapshotReplicatorOptions
-            {
-                Table = snapshot.Table,
-                Families =
-                [
-                    new CosmosFamilyMapping
-                    {
-                        Family = "Widget",
-                        Database = "TestDatabase",
-                        Container = "Widgets",
-                        Map = row => new CosmosDocument
-                        {
-                            Id = id(row.PrimaryKey),
-                            PartitionKey = [row.PrimaryKey],
-                            Body = new Dictionary<string, object?> { ["Code"] = row.Values["Code"] },
-                        },
-                    },
-                ],
-            },
+            new CosmosSnapshotReplicatorOptions { Table = snapshot.Table, Families = families },
             TestContext.Current.CancellationToken);
+
+    private static CosmosFamilyMapping Family(string name, Func<string, string> id) => new()
+    {
+        Family = name,
+        Database = "TestDatabase",
+        Container = "Widgets",
+        Map = row => Document(row.PrimaryKey, row.Values["Code"], id),
+    };
+
+    private static CosmosDocument Document(string key, object? code, Func<string, string> id) => new()
+    {
+        Id = id(key),
+        PartitionKey = [key],
+        Body = new Dictionary<string, object?> { ["Code"] = code },
+    };
 
     private sealed class RecordingContainer : ICosmosSnapshotTransport, ICosmosSnapshotContainer
     {
