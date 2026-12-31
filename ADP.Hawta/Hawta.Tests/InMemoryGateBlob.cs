@@ -15,6 +15,7 @@ internal sealed class GateBlob(TimeProvider clock)
     private bool renewalsStopped;
     private bool holdTheNextWrite;
     private Action? heldWrite;
+    private bool heldWriteArrivesAfterTheNextRead;
 
     public BinaryData Content { get; private set; } = BinaryData.FromString("");
     public ETag ETag { get; private set; } = new("\"0\"");
@@ -23,6 +24,9 @@ internal sealed class GateBlob(TimeProvider clock)
     public int Renewals { get; private set; }
     public bool FailTheNextWrite { get; set; }
     public bool LoseTheNextWriteAnswer { get; set; }
+
+    /// <summary>The write lands and its answer is lost. The client sends it again, and that one is refused.</summary>
+    public bool RefuseTheNextWriteAfterItLanded { get; set; }
 
     public WriteGateMarker Marker
     {
@@ -55,6 +59,9 @@ internal sealed class GateBlob(TimeProvider clock)
 
     public void LetTheHeldWriteArrive() => heldWrite!();
 
+    /// <summary>The held write arrives right after its sender has looked which marker is there.</summary>
+    public void LetTheHeldWriteArriveAfterTheNextRead() => heldWriteArrivesAfterTheNextRead = true;
+
     public void Delete()
     {
         holder = null;
@@ -71,8 +78,17 @@ internal sealed class GateBlob(TimeProvider clock)
     {
         public string LeaseId { get; } = Guid.NewGuid().ToString();
 
-        public Task<WriteGateMarkerSnapshot> ReadMarkerAsync(CancellationToken cancellationToken) =>
-            Task.FromResult(new WriteGateMarkerSnapshot(blob.Content, blob.ETag));
+        public Task<WriteGateMarkerSnapshot> ReadMarkerAsync(CancellationToken cancellationToken)
+        {
+            var marker = new WriteGateMarkerSnapshot(blob.Content, blob.ETag);
+            if (blob.heldWriteArrivesAfterTheNextRead)
+            {
+                blob.heldWriteArrivesAfterTheNextRead = false;
+                blob.LetTheHeldWriteArrive();
+            }
+
+            return Task.FromResult(marker);
+        }
 
         public Task<ETag> WriteMarkerAsync(BinaryData content, ETag expectedETag, CancellationToken cancellationToken)
         {
@@ -95,6 +111,12 @@ internal sealed class GateBlob(TimeProvider clock)
             {
                 blob.LoseTheNextWriteAnswer = false;
                 throw new RequestFailedException(0, "Injected: the write landed, and its answer is lost.");
+            }
+
+            if (blob.RefuseTheNextWriteAfterItLanded)
+            {
+                blob.RefuseTheNextWriteAfterItLanded = false;
+                written = Arrive(content, expectedETag);
             }
 
             return Task.FromResult(written ?? throw new RequestFailedException(412, "The lease or the ETag is not current."));
