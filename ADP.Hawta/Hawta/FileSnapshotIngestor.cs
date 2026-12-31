@@ -31,8 +31,9 @@ public sealed class CsvReadOptions
     /// <summary>
     /// Column names for headerless files, in file order. When set with
     /// <see cref="HasHeader"/> = true, the names override the file's header row.
-    /// The table then begins at the first line that is not empty, so a title line above it, or a later line
-    /// with more columns than that first line, fails the read.
+    /// The columns are then read by position, and the table begins at the first line that is not empty. So a
+    /// title line above it (or a line of spaces) fails the read, and so does a later line with more columns
+    /// than that first line, unless <see cref="NullPadding"/> is on.
     /// </summary>
     public IReadOnlyList<string>? ColumnNames { get; init; }
 
@@ -409,34 +410,34 @@ public static class FileSnapshotIngestor
             return skipped;
         }
 
-        var rawReader = format == FileSourceFormat.Parquet
-            ? $"read_parquet('{GlobEscape(SqlLiteral(options.FilePath))}')"
-            : CsvReader(options.FilePath, options.Csv);
-
-        if (options.CaptureRawSource)
-        {
-            if (SourceColumnNames(store, rawReader).Contains(options.Table.RawSourceColumn!, StringComparer.OrdinalIgnoreCase))
-                throw new ArgumentException(
-                    $"The CSV already contains the audit target column '{options.Table.RawSourceColumn}'.", nameof(options));
-            rawReader = RawCapturedCsvReader(options.FilePath, options.Csv, rawReader, options.Table.RawSourceColumn!);
-        }
-
-        // Scan order IS file order (DuckDB preserves insertion order for file scans), so a
-        // bare row_number gives the stable physical position — uniformly for CSV and parquet.
-        // The $-named alias can't collide with snapshot columns (identifier rules forbid $).
-        var includeFileRowNumber = options.IncludeFileRowNumber || options.OccurrenceRowIdentity is not null;
-        var reader = includeFileRowNumber
-            ? $"(SELECT *, row_number() OVER () AS \"{FileRowNumberColumn}\" FROM {rawReader})"
-            : rawReader;
-
-        var projection = options.SelectSql
-            ?.Replace("{source}", reader)
-            ?? BuildTypedProjection(options, reader);
-
         var staging = store.CreateStagingTable(options.Table);
 
         try
         {
+            var rawReader = format == FileSourceFormat.Parquet
+                ? $"read_parquet('{GlobEscape(SqlLiteral(options.FilePath))}')"
+                : CsvReader(options.FilePath, options.Csv);
+
+            if (options.CaptureRawSource)
+            {
+                if (SourceColumnNames(store, rawReader).Contains(options.Table.RawSourceColumn!, StringComparer.OrdinalIgnoreCase))
+                    throw new ArgumentException(
+                        $"The CSV already contains the audit target column '{options.Table.RawSourceColumn}'.", nameof(options));
+                rawReader = RawCapturedCsvReader(options.FilePath, options.Csv, rawReader, options.Table.RawSourceColumn!);
+            }
+
+            // Scan order IS file order (DuckDB preserves insertion order for file scans), so a
+            // bare row_number gives the stable physical position — uniformly for CSV and parquet.
+            // The $-named alias can't collide with snapshot columns (identifier rules forbid $).
+            var includeFileRowNumber = options.IncludeFileRowNumber || options.OccurrenceRowIdentity is not null;
+            var reader = includeFileRowNumber
+                ? $"(SELECT *, row_number() OVER () AS \"{FileRowNumberColumn}\" FROM {rawReader})"
+                : rawReader;
+
+            var projection = options.SelectSql
+                ?.Replace("{source}", reader)
+                ?? BuildTypedProjection(options, reader);
+
             // A source file that itself carries the synthesized column name would silently
             // shadow the scan index (DuckDB renames the alias to *_1 instead of erroring,
             // and dedup order would follow file DATA) — reject that one case loudly.
@@ -774,20 +775,16 @@ public static class FileSnapshotIngestor
             // .NET-side CSV readers (FileHelpers) give consumers, so blank-vs-null never
             // becomes a phantom document difference against an incumbent pipeline.
             "nullstr=chr(1)",
+            // No comment lines. Left open, DuckDB can take '#' for the start of a comment, and then drops the
+            // rows that begin with it (such as '#N/A' from Excel), without an error.
+            "comment=''",
         };
 
         if (csv.ColumnNames is { Count: > 0 } names)
-        {
             arguments.Add($"names=[{string.Join(", ", names.Select(n => $"'{SqlLiteral(n)}'"))}]");
 
-            // Left open, DuckDB looks for the line where the table begins. In a small file whose last lines
-            // have more columns than the others, it takes those last lines for the table and leaves out
-            // everything before them, without an error. With a fixed start, such a file fails to load. A file
-            // that is read by its own header names needs no fixed start: it fails there already, because its
-            // columns are not found. Blank lines on top are counted, because DuckDB would take a blank first
-            // line for the header, and the real header for a row.
-            arguments.Add($"skip={BlankLinesOnTop(filePath)}");
-        }
+        if (FixedStart(filePath, csv) is { } skip)
+            arguments.Add($"skip={skip}");
 
         if (csv.NullPadding)
             arguments.Add("null_padding=true");
@@ -795,12 +792,43 @@ public static class FileSnapshotIngestor
         return $"read_csv({string.Join(", ", arguments)})";
     }
 
-    /// <summary>The number of empty lines before the first line with text. Zero when there is no such file.</summary>
-    private static int BlankLinesOnTop(string filePath)
+    /// <summary>
+    /// The number of lines above the table, or null to leave the start to DuckDB. DuckDB looks for the line where
+    /// the table begins. In a small file whose last lines have more columns than the others, it takes those last
+    /// lines for the table and leaves out everything before them, without an error. With a fixed start, such a file
+    /// fails to load.
+    /// <list type="bullet">
+    /// <item>A file that is read by its own header names keeps DuckDB's search: when the search goes wrong, the
+    /// columns are not found, and the read fails.</item>
+    /// <item>So does a file with <see cref="CsvReadOptions.NullPadding"/>, where lines of different lengths are
+    /// allowed and the search does not leave lines out. The one exception is a header under empty lines.</item>
+    /// <item>Empty lines on top are counted, because with a start at line 0 DuckDB takes an empty first line for
+    /// the header, and the real header for a row.</item>
+    /// </list>
+    /// </summary>
+    private static int? FixedStart(string filePath, CsvReadOptions csv)
     {
-        if (!File.Exists(filePath))
-            return 0;
+        var byPosition = !csv.HasHeader || csv.ColumnNames is { Count: > 0 };
+        if (csv.NullPadding ? !csv.HasHeader : !byPosition)
+            return null;
 
+        int emptyLines;
+        try
+        {
+            emptyLines = EmptyLinesOnTop(filePath);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Missing or locked. The read reports it, if it is still so by then. If it is not, a fixed start at
+            // line 0 is the safe one: it can not leave lines out.
+            emptyLines = 0;
+        }
+
+        return csv.NullPadding && emptyLines == 0 ? null : emptyLines;
+    }
+
+    private static int EmptyLinesOnTop(string filePath)
+    {
         using var text = new StreamReader(
             new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
         var lines = 0;
@@ -832,7 +860,7 @@ public static class FileSnapshotIngestor
                     SELECT rawline
                     FROM read_csv('{{path}}', columns = {'rawline': 'VARCHAR'},
                                   delim = chr(30), header = false, quote = '', escape = '',
-                                  all_varchar = true, nullstr = chr(1))
+                                  all_varchar = true, nullstr = chr(1), comment = '')
                     WHERE rawline IS NOT NULL AND rawline <> ''
                 )
             ), alignment AS (

@@ -132,6 +132,16 @@ public sealed class ReplicationChangeTrackingTests : IDisposable
         Assert.Equal(0, store.CountDirtyRows(table));
     }
 
+    [Fact]
+    public void RawSourceCapture_OfALockedFile_IsRecordedAsAFailedRun()
+    {
+        var path = Write("audit.csv", "Code,MappedValue,SourceOnlyValue\nA,one,metadata\n");
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.ThrowsAny<Exception>(() => FileSnapshotIngestor.Ingest(store, Options(path, captureRawSource: true)));
+
+        Assert.StartsWith("Failed", Scalar<string>("SELECT \"Status\" FROM meta.\"SyncRuns\""));
+    }
+
     private SnapshotMergeResult Ingest(string path, FileLogicalKey? key = null) =>
         FileSnapshotIngestor.Ingest(store, Options(path, logicalKey: key));
 
