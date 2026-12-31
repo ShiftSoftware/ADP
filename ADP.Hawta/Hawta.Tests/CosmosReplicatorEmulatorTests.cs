@@ -165,7 +165,15 @@ public class CosmosReplicatorEmulatorTests : IDisposable
 
             snapshot.Merge([("W0", "stays", 0), ("W1", "one", 1), ("W2", "two", 2), ("W3", "a/b", 3), ("W4", "four", 4)]);
             var first = await replicator.RunOnceAsync(options);
-            Assert.Equal(5, first.Upserted);
+            Assert.Equal((4, 1), (first.Upserted, first.Failed));
+
+            // The pump refuses the id of W3. An older version wrote such ids: its document is there, and the row names it.
+            await client.GetContainer(databaseId, "Widgets").UpsertItemAsync(
+                new { id = "a/b-W3", Code = "a/b", ItemType = "Widget", CompanyID = 7 },
+                new PartitionKeyBuilder().Add("a/b").Add("Widget").Add(7d).Build());
+            snapshot.Store.Execute(
+                "UPDATE data.\"Widget\" SET \"_ReplicationAttempts\" = 0, \"_ReplicationStamp\" = " +
+                "'{\"families\":{\"Widget\":{\"id\":\"a/b-W3\",\"pk\":[\"a/b\",\"Widget\",7]}}}' WHERE \"_PrimaryKey\" = 'W3'");
 
             snapshot.Merge([("W0", "stays", 0)]);
             var deleted = await replicator.RunOnceAsync(options);

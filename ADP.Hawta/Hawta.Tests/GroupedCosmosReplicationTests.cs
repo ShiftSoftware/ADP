@@ -82,6 +82,52 @@ public sealed class GroupedCosmosReplicationTests : IDisposable
     }
 
     [Fact]
+    public async Task AGroupWhoseIdHasASlash_StopsAlone_BeforeAnythingIsSent()
+    {
+        Merge(Row("265/65 R17", 1, "tire", null), Row("B", 1, "b-first", null));
+        var transport = new FakeTransport();
+
+        var result = await new CosmosSnapshotReplicator(new SnapshotReplicationStateStore(store), transport).RunOnceAsync(
+            Options(Family(new ConcurrentQueue<string>()), batchSize: 10, maxInFlight: 2),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal((1, 1), (result.Upserted, result.Failed));
+        Assert.Equal(["B"], transport.Upserted);
+        Assert.Equal(1, transport.Calls);
+    }
+
+    [Fact]
+    public async Task AGroupWrittenBeforeTheIdRule_IsNotRefused_WhileItsDocumentDoesNotChange()
+    {
+        Merge(Row("265/65 R17", 1, "tire", null));
+        var document = new CosmosDocument
+        {
+            Id = "265/65 R17",
+            PartitionKey = ["265/65 R17"],
+            Body = new Dictionary<string, object?>
+            {
+                ["PartNumber"] = "265/65 R17",
+                ["Scalar"] = "tire",
+                ["Supersessions"] = new List<string>(),
+            },
+        };
+        var stamp = new ReplicationStamp();
+        stamp.Families["CatalogPart"] = ReplicationStamp.ToCoordinates(document, CosmosDocHash.Compute(document));
+        store.Execute(
+            $"UPDATE {table.QualifiedName} SET \"_ReplicationStamp\" = ?, \"_ReplicatedAt\" = TIMESTAMP '2020-01-01'",
+            stamp.ToJson());
+        var transport = new FakeTransport();
+
+        var result = await new CosmosSnapshotReplicator(new SnapshotReplicationStateStore(store), transport).RunOnceAsync(
+            Options(Family(new ConcurrentQueue<string>()), batchSize: 10, maxInFlight: 2),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, result.Failed);
+        Assert.Equal(0, transport.Calls);
+        Assert.Equal(0, store.CountDirtyRows(table));
+    }
+
+    [Fact]
     public async Task OnlyAffectedGroup_IsRecomputed_AndCanonicalNoChangeSkipsCosmos()
     {
         var rows = new[]

@@ -359,6 +359,8 @@ internal sealed class CosmosReplicationDestination : IGroupedReplicationDestinat
                 || !ReplicationStamp.DocumentEqual(previous, current.Document, current.DocumentHash))
             .Select(current => (current.Family, current.Document))
             .ToList();
+        foreach (var (_, document) in upserts)
+            CosmosDocumentId.EnsureAllowed(document.Id);
 
         return new RowPlan(deletes, upserts, IsExcluded: matched.Count == 0, newStamp.ToJson());
     }
@@ -409,6 +411,8 @@ internal sealed class CosmosReplicationDestination : IGroupedReplicationDestinat
                       || !ReplicationStamp.DocumentEqual(oldCoordinates, document, documentHash)
             ? new List<(CosmosFamilyMapping, CosmosDocument)> { (family, document) }
             : [];
+        if (upserts.Count > 0)
+            CosmosDocumentId.EnsureAllowed(document.Id);
 
         return new RowPlan(deletesForMove, upserts, IsExcluded: false, newStamp.ToJson());
     }
