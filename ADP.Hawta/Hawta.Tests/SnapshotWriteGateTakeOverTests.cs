@@ -401,6 +401,23 @@ public sealed class SnapshotWriteGateTakeOverTests
     }
 
     [Fact]
+    public async Task AStopWithTwoLostAnswersInARow_StillHandsTheGateBack()
+    {
+        var lease = await AcquireAsync(Process("p"), kept: true);
+        Assert.Null(await lease.EndWorkAsync());
+        blob.HoldTheNextWrite();
+        await Assert.ThrowsAsync<TimeoutException>(() => lease.BeginWorkAsync(TestContext.Current.CancellationToken));
+
+        blob.LetTheHeldWriteArriveAfterTheNextRead(); // the late "active" write refuses the first "clean" one,
+        blob.RefuseTheNextWriteAfterItLanded = true;  // and the second one lands without its answer
+        await lease.DisposeAsync();
+
+        Assert.Equal(WriteGateHandoffOutcome.Clean, lease.Handoff!.Outcome);
+        Assert.Equal(WriteGateMarkerState.Clean, blob.Marker.State);
+        Assert.False(blob.IsLeased);
+    }
+
+    [Fact]
     public async Task ARefusedWrite_OverAMarkerOfSomeoneElse_IsNotTriedAgain()
     {
         var lease = await AcquireAsync(Process("p"), kept: true);

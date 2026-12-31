@@ -113,7 +113,7 @@ internal sealed class GateBlob(TimeProvider clock)
                 throw new RequestFailedException(0, "Injected: the write landed, and its answer is lost.");
             }
 
-            if (blob.RefuseTheNextWriteAfterItLanded)
+            if (blob.RefuseTheNextWriteAfterItLanded && written is not null)
             {
                 blob.RefuseTheNextWriteAfterItLanded = false;
                 written = Arrive(content, expectedETag);
