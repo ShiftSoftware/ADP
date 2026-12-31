@@ -147,6 +147,62 @@ public sealed class FileSnapshotIngestorTests : IDisposable
         Assert.Equal(3, fixture.Scalar<int>("SELECT \"Quantity\" FROM data.\"Widget\" WHERE \"_PrimaryKey\" = 'P100'"));
     }
 
+    /// <summary>
+    /// The last lines have more columns than the others. Left alone, DuckDB takes them for the whole table: the
+    /// lines before them are gone, without an error.
+    /// </summary>
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(false, 30)]
+    [InlineData(true, 1)]
+    [InlineData(true, 30)]
+    public void CsvReadByPosition_WithLongLastLines_FailsInsteadOfLosingTheOtherLines(bool hasHeader, int longLines)
+    {
+        var good = string.Concat(Enumerable.Range(0, 1000).Select(i => $"P{i},{i}\n"));
+        var path = WriteFile("long-tail.csv",
+            (hasHeader ? "Part,Number\n" : "") + good + string.Concat(Enumerable.Range(0, longLines).Select(i => $"L{i},1,x,y\n")));
+
+        var failure = Assert.ThrowsAny<Exception>(() => FileSnapshotIngestor.Ingest(fixture.Store, Options(path, b =>
+            b.Csv = new CsvReadOptions { HasHeader = hasHeader, ColumnNames = ["Code", "Quantity"] })));
+
+        Assert.Contains("CSV", failure.Message);
+        Assert.Equal(0, fixture.Scalar<int>("SELECT count(*) FROM data.\"Widget\""));
+    }
+
+    [Theory]
+    [InlineData(false, "")]
+    [InlineData(false, "\n")]
+    [InlineData(false, "\r\n\r\n")]
+    [InlineData(true, "")]
+    [InlineData(true, "\n")]
+    [InlineData(true, "\r\n\r\n")]
+    public void CsvReadByPosition_WithBlankLinesOnTop_ReadsEveryLine_AndNotTheHeader(bool hasHeader, string top)
+    {
+        var lineEnd = top.Contains('\r') ? "\r\n" : "\n";
+        foreach (var bom in new[] { false, true })
+        {
+            var path = WriteFile($"blank-top-{bom}.csv",
+                top + (hasHeader ? "Part,Number" + lineEnd : "") + $"P100,3{lineEnd}P200,4{lineEnd}", bom);
+
+            FileSnapshotIngestor.Ingest(fixture.Store, Options(path, b =>
+                b.Csv = new CsvReadOptions { HasHeader = hasHeader, ColumnNames = ["Code", "Quantity"] }));
+
+            Assert.Equal("P100=3,P200=4", fixture.Scalar<string>(
+                "SELECT string_agg(\"Code\" || '=' || \"Quantity\", ',' ORDER BY \"Code\") FROM data.\"Widget\" WHERE NOT \"_Deleted\""));
+        }
+    }
+
+    [Fact]
+    public void CsvReadByPosition_MayHaveMoreColumnsThanNames()
+    {
+        var path = WriteFile("wide.csv", "Part,Number,Note\nP100,3,a\nP200,4,b\n");
+
+        FileSnapshotIngestor.Ingest(fixture.Store, Options(path, b =>
+            b.Csv = new CsvReadOptions { ColumnNames = ["Code", "Quantity"] }));
+
+        Assert.Equal(7, fixture.Scalar<int>("SELECT sum(\"Quantity\")::INTEGER FROM data.\"Widget\""));
+    }
+
     [Fact]
     public void Parquet_AutoDetectedByExtension_Ingests()
     {
