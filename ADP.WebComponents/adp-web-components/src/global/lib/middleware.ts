@@ -1,3 +1,7 @@
+import { isolateTagsFromOtherVersions } from './tag-isolation';
+
+isolateTagsFromOtherVersions();
+
 (async function () {
   // Manrope is the vehicle-lookup family's Latin/Cyrillic face (lookup-tokens.css, --font-sans);
   // Noto Kufi Arabic its Arabic/Kurdish one and the legacy components'; Nunito the other

@@ -1,4 +1,4 @@
-import { Component, Element, Event, EventEmitter, Host, Method, Prop, State, Watch, h } from '@stencil/core';
+import { Component, Element, Event, EventEmitter, Host, Method, Prop, State, Watch, h, transformTag } from '@stencil/core';
 import { AnyObjectSchema, string } from 'yup';
 
 import { FormHook } from '~features/form-hook/form-hook';
@@ -313,11 +313,11 @@ export class ShiftBookingCalendar implements FormElement, BlazorInvokable {
   }
 
   private get calendarEl() {
-    return this.el.shadowRoot?.querySelector('shift-calendar') as HTMLShiftCalendarElement | null;
+    return this.el.shadowRoot?.querySelector(transformTag('shift-calendar')) as HTMLShiftCalendarElement | null;
   }
 
   private get slotsEl() {
-    return this.el.shadowRoot?.querySelector('shift-time-slots') as HTMLShiftTimeSlotsElement | null;
+    return this.el.shadowRoot?.querySelector(transformTag('shift-time-slots')) as HTMLShiftTimeSlotsElement | null;
   }
 
   private get day(): BookingDay | undefined {

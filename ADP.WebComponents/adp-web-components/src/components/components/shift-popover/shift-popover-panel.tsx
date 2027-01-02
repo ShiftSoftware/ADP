@@ -1,4 +1,4 @@
-import { Component, Element, Host, Prop, State, h } from '@stencil/core';
+import { Component, Element, Host, Prop, State, h, transformTag } from '@stencil/core';
 
 export type PopoverAppearance = 'vanilla' | 'material' | 'soft' | 'sharp' | 'minimal';
 export type PopoverColorScheme = 'light' | 'dark' | 'auto';
@@ -58,7 +58,7 @@ export class ShiftPopoverPanel {
   }
 
   render() {
-    const scrollsInside = Array.from(this.el.children).some(child => child.localName === 'shift-select-sheet');
+    const scrollsInside = Array.from(this.el.children).some(child => child.localName === transformTag('shift-select-sheet'));
 
     return (
       <Host
