@@ -1027,6 +1027,9 @@ internal sealed class LegacyMarkerInitializerLease
 /// </summary>
 public sealed class WriteGateLease : IAsyncDisposable
 {
+    /// <summary>How often one marker write is sent. Each refusal has its own late or lost write behind it.</summary>
+    private const int MarkerWriteAttempts = 3;
+
     private readonly IWriteGateLeaseSession session;
     private readonly CancellationTokenSource stopRenewingCts = new();
     private readonly LeaseOwnershipFence ownershipFence;
@@ -1247,28 +1250,47 @@ public sealed class WriteGateLease : IAsyncDisposable
     /// <summary>
     /// Writes the marker under the held lease. A write without an answer can still land later, so the next write
     /// first reads which marker is there and replaces exactly that one: the late write then carries an old ETag,
-    /// and the service refuses it.
+    /// and the service refuses it. The late write can also land between that read and this write, and then this
+    /// write is the one with the old ETag. The storage client also sends a write again when its answer is lost, and
+    /// that second one is refused although the first one landed. So a refused write reads the marker again and is sent
+    /// again, as long as the marker is this holder's own. When the lease is gone, the read is refused too.
     /// </summary>
     private async Task WriteMarkerAsync(WriteGateMarkerState state, Stopwatch budget, CancellationToken cancellationToken)
     {
         if (markerWriteUnanswered)
-        {
-            var current = await WaitForHandoffAsync(session.ReadMarkerAsync, RemainingHandoffTime(budget), cancellationToken);
-            if (!string.Equals(WriteGateMarkerCodec.Parse(current.Content).HolderId, holderId, StringComparison.Ordinal))
-                throw new InvalidOperationException("The marker was changed by someone else while this process held the gate.");
-            markerETag = current.ETag;
-        }
+            await ReadOwnMarkerETagAsync(budget, cancellationToken);
 
         var updatedAt = timeProvider.GetUtcNow();
         var content = state == WriteGateMarkerState.Clean
             ? WriteGateMarkerCodec.Clean(holderId, updatedAt, silentEnds)
             : WriteGateMarkerCodec.Active(holderId, updatedAt, silentEnds);
-        var expected = markerETag;
         markerWriteUnanswered = true;
-        markerETag = await WaitForHandoffAsync(
-            token => session.WriteMarkerAsync(content, expected, token), RemainingHandoffTime(budget), cancellationToken);
+        for (var attempt = 1; ; attempt++)
+        {
+            var expected = markerETag;
+            try
+            {
+                markerETag = await WaitForHandoffAsync(
+                    token => session.WriteMarkerAsync(content, expected, token), RemainingHandoffTime(budget), cancellationToken);
+                break;
+            }
+            catch (RequestFailedException exception) when (exception.Status == 412 && attempt < MarkerWriteAttempts)
+            {
+                await ReadOwnMarkerETagAsync(budget, cancellationToken);
+            }
+        }
+
         markerWriteUnanswered = false;
         markerState = state;
+    }
+
+    /// <summary>Reads which of this holder's own markers is there. A marker of another holder is never replaced.</summary>
+    private async Task ReadOwnMarkerETagAsync(Stopwatch budget, CancellationToken cancellationToken)
+    {
+        var current = await WaitForHandoffAsync(session.ReadMarkerAsync, RemainingHandoffTime(budget), cancellationToken);
+        if (!string.Equals(WriteGateMarkerCodec.Parse(current.Content).HolderId, holderId, StringComparison.Ordinal))
+            throw new InvalidOperationException("The marker was changed by someone else while this process held the gate.");
+        markerETag = current.ETag;
     }
 
     public async ValueTask DisposeAsync()

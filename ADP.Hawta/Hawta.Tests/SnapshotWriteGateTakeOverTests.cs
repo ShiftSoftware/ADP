@@ -364,6 +364,75 @@ public sealed class SnapshotWriteGateTakeOverTests
         await lease.DisposeAsync();
     }
 
+    /// <summary>
+    /// The process is told to stop while it writes the marker active for its next cycle. It stops waiting for the
+    /// answer, but the write is still on its way, and it lands between the read and the write of the hand-off.
+    /// </summary>
+    [Fact]
+    public async Task AStopDuringTheActiveWrite_StillHandsTheGateBack()
+    {
+        var lease = await AcquireAsync(Process("p"), kept: true);
+        Assert.Null(await lease.EndWorkAsync());
+        blob.HoldTheNextWrite();
+        await Assert.ThrowsAsync<TimeoutException>(() => lease.BeginWorkAsync(TestContext.Current.CancellationToken));
+
+        blob.LetTheHeldWriteArriveAfterTheNextRead();
+        await lease.DisposeAsync();
+
+        Assert.Equal(WriteGateHandoffOutcome.Clean, lease.Handoff!.Outcome);
+        Assert.Equal(WriteGateMarkerState.Clean, blob.Marker.State);
+        Assert.False(blob.IsLeased);
+        var next = await AcquireAsync(Process("next")); // and the next process does not wait
+        Assert.False(next.TookOver);
+        await next.DisposeAsync();
+    }
+
+    /// <summary>The storage client sends a write again when its answer is lost. The second one is then refused.</summary>
+    [Fact]
+    public async Task AWriteThatLanded_ButIsAnsweredWithRefused_IsReadAndWrittenAgain()
+    {
+        var lease = await AcquireAsync(Process("p"), kept: true);
+        blob.RefuseTheNextWriteAfterItLanded = true;
+        Assert.Null(await lease.EndWorkAsync());
+        Assert.True(lease.MarkerIsClean);
+        Assert.Equal(WriteGateMarkerState.Clean, blob.Marker.State);
+        await lease.DisposeAsync();
+        Assert.False(blob.IsLeased);
+    }
+
+    [Fact]
+    public async Task AStopWithTwoLostAnswersInARow_StillHandsTheGateBack()
+    {
+        var lease = await AcquireAsync(Process("p"), kept: true);
+        Assert.Null(await lease.EndWorkAsync());
+        blob.HoldTheNextWrite();
+        await Assert.ThrowsAsync<TimeoutException>(() => lease.BeginWorkAsync(TestContext.Current.CancellationToken));
+
+        blob.LetTheHeldWriteArriveAfterTheNextRead(); // the late "active" write refuses the first "clean" one,
+        blob.RefuseTheNextWriteAfterItLanded = true;  // and the second one lands without its answer
+        await lease.DisposeAsync();
+
+        Assert.Equal(WriteGateHandoffOutcome.Clean, lease.Handoff!.Outcome);
+        Assert.Equal(WriteGateMarkerState.Clean, blob.Marker.State);
+        Assert.False(blob.IsLeased);
+    }
+
+    [Fact]
+    public async Task ARefusedWrite_OverAMarkerOfSomeoneElse_IsNotTriedAgain()
+    {
+        var lease = await AcquireAsync(Process("p"), kept: true);
+        var stranger = WriteGateMarkerCodec.Parse(WriteGateMarkerCodec.Active("stranger", clock.GetUtcNow()));
+        blob.Marker = stranger;
+
+        Assert.NotNull(await lease.EndWorkAsync());
+
+        Assert.False(lease.MarkerIsClean);
+        Assert.Equal("stranger", blob.Marker.HolderId);
+        Assert.Equal(WriteGateMarkerState.Active, blob.Marker.State);
+        await Assert.ThrowsAsync<SnapshotWriteGateRecoveryRequiredException>(async () => await lease.DisposeAsync());
+        Assert.Equal("stranger", blob.Marker.HolderId);
+    }
+
     [Fact]
     public async Task AProcessThatLostItsLease_CannotBeginACycle()
     {
