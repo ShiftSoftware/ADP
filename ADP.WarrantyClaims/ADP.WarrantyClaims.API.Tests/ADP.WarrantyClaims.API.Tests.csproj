@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFramework>net10.0</TargetFramework>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<IsPackable>false</IsPackable>
+		<IsTestProject>true</IsTestProject>
+		<AssemblyName>ADP.WarrantyClaims.API.Tests</AssemblyName>
+		<RootNamespace>ShiftSoftware.ADP.WarrantyClaims.API.Tests</RootNamespace>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<!-- The tests call the module over HTTP, in a host that runs in memory on an in-memory database. -->
+		<PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.15" />
+		<PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="10.0.15" />
+		<PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+		<PackageReference Include="xunit.v3.mtp-off" Version="4.0.3" />
+		<PackageReference Include="xunit.runner.visualstudio" Version="4.0.1">
+			<PrivateAssets>all</PrivateAssets>
+			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+		</PackageReference>
+		<PackageReference Include="coverlet.collector" Version="10.1.1">
+			<PrivateAssets>all</PrivateAssets>
+			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+		</PackageReference>
+	</ItemGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="..\ADP.WarrantyClaims.API\ADP.WarrantyClaims.API.csproj" />
+	</ItemGroup>
+
+</Project>

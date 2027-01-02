@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.OData.Query;
 using Microsoft.Extensions.Options;
 using ShiftSoftware.ADP.WarrantyClaims.API.Extensions;
@@ -8,6 +9,8 @@ using ShiftSoftware.ADP.WarrantyClaims.Data.Repositories;
 using ShiftSoftware.ADP.WarrantyClaims.Shared;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs.Financial;
 using ShiftSoftware.ADP.WarrantyClaims.Shared.DTOs.WarrantyClaim;
+using ShiftSoftware.ShiftEntity.Core.Attention;
+using ShiftSoftware.ShiftEntity.Model;
 using ShiftSoftware.ShiftEntity.Model.Dtos;
 using ShiftSoftware.ShiftEntity.Web;
 using ShiftSoftware.TypeAuth.Core;
@@ -15,7 +18,9 @@ using ShiftSoftware.TypeAuth.Core;
 namespace ShiftSoftware.ADP.WarrantyClaims.API.Controllers;
 
 /// <summary>
-/// The distributor-side financial analytics list + PDF export. Its route is frozen.
+/// The distributor-side financial analytics list + PDF export. Its route is frozen. Both are for the distributor
+/// with the <see cref="WarrantyClaimsApiOptions.WarrantyClaimFinancialAction"/> read access. Every address that
+/// reads one claim answers 404, and the repository refuses saves and deletes.
 /// </summary>
 [Route("[controller]")]
 public class DistributorFinancialController : ShiftEntitySecureControllerAsync<DistributorFinancialRepository, Data.Entities.WarrantyClaim, DistributorFinancialListDTO, WarrantyClaimDTO>
@@ -41,19 +46,25 @@ public class DistributorFinancialController : ShiftEntitySecureControllerAsync<D
 
     public override async Task<ActionResult<ODataDTO<DistributorFinancialListDTO>>> Get(ODataQueryOptions<DistributorFinancialListDTO> oDataQueryOptions)
     {
-        if (options.Value.EnableWarrantyClaimsActionTreeAuthorization &&
-            options.Value.WarrantyClaimFinancialAction is not null &&
-            !this.typeAuthService.CanRead(options.Value.WarrantyClaimFinancialAction))
-            return Unauthorized();
-
-        if (!this.capabilityProvider.IsDistributor)
+        if (!CanReadFinancials())
             return Unauthorized();
 
         return await base.Get(oDataQueryOptions);
     }
 
+    private bool CanReadFinancials()
+    {
+        if (options.Value.EnableWarrantyClaimsActionTreeAuthorization &&
+            options.Value.WarrantyClaimFinancialAction is not null &&
+            !this.typeAuthService.CanRead(options.Value.WarrantyClaimFinancialAction))
+            return false;
+
+        return this.capabilityProvider.IsDistributor;
+    }
+
 
     [HttpPost("Export")]
+    [Authorize]
 
 #if DEBUG
     [HttpGet("Export")]
@@ -74,6 +85,9 @@ public class DistributorFinancialController : ShiftEntitySecureControllerAsync<D
             disableGlobalFilters = true;
         }
 #endif
+
+        if (!skipAuthentication && !CanReadFinancials())
+            return Unauthorized();
 
         var selectedItems = new List<DistributorFinancialListDTO>();
 
@@ -108,4 +122,25 @@ public class DistributorFinancialController : ShiftEntitySecureControllerAsync<D
 
         return File(export, "application/pdf", "FinancialReport.pdf");
     }
+
+    // What the secure base offers for one claim, except its save and its delete, which the repository refuses.
+    // The view, the print and the revisions would give out the whole claim, past the claim controller's rules.
+
+    public override Task<ActionResult<ShiftEntityResponse<WarrantyClaimDTO>>> GetSingle(string key, [FromQuery] DateTimeOffset? asOf)
+        => Task.FromResult<ActionResult<ShiftEntityResponse<WarrantyClaimDTO>>>(NotFound());
+
+    public override Task<ActionResult<ODataDTO<List<RevisionDTO>>>> GetRevisions(string key, ODataQueryOptions<RevisionDTO> oDataQueryOptions)
+        => Task.FromResult<ActionResult<ODataDTO<List<RevisionDTO>>>>(NotFound());
+
+    public override Task<ActionResult> PrintToken(string key) => Task.FromResult<ActionResult>(NotFound());
+
+    public override Task<ActionResult> Print(string key, [FromQuery] string? expires = null, [FromQuery] string? token = null)
+        => Task.FromResult<ActionResult>(NotFound());
+
+    public override Task<ActionResult> RevealPii(string key, string field) => Task.FromResult<ActionResult>(NotFound());
+
+    public override Task<ActionResult> GetAttentionSignals(string key) => Task.FromResult<ActionResult>(NotFound());
+
+    public override Task<ActionResult> ClearAttentionSignals(string key, [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] AttentionClearFilter? filter = null)
+        => Task.FromResult<ActionResult>(NotFound());
 }
