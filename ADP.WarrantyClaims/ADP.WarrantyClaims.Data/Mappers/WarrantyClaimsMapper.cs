@@ -190,6 +190,13 @@ public class WarrantyClaimsMapper : ShiftMapperBase
             // anything to read.
             .ForMember(d => d.Notes, opt => opt.Ignore());
 
+        // A save sets neither the invoice date nor the numbers: the invoice action sets the first, and the repository
+        // gives a new certificate its numbers.
+        CreateMap<CertificateDTO, Certificate>()
+            .ForMember(e => e.InvoiceDate, opt => opt.Ignore())
+            .ForMember(e => e.CertificateNo, opt => opt.Ignore())
+            .ForMember(e => e.DisplayDistributorCertificateNo, opt => opt.Ignore());
+
         // A certificate's claim line. Hand-built select DTO carrying BOTH halves: the claim's id as Value and its claim
         // NUMBER as Text. This is not the usual foreign key + navigation shape the select convention produces - the
         // Text here is a business identifier the certificate printout shows, not a name. ProcessDate,

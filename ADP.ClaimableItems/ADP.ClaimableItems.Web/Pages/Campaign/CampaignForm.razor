@@ -10,7 +10,7 @@
                  AllowSaveAsNew
                  Endpoint="@(CIOptions.Value.ResolvedRoutePrefix + "ServiceCampaign")"
                  Title="ServiceCampaign"
-                 TypeAuthAction="null"
+                 TypeAuthAction="CIOptions.Value.ClaimableItemSetupAction"
                  @bind-Key="@Key">
     <MudGrid Spacing="8" Class="pt-4">
         <MudItem Class="pt-2 pb-2" lg="12" md="12" sm="12" xs="12">

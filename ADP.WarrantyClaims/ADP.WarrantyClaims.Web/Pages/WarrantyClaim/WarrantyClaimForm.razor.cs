@@ -256,9 +256,9 @@ public partial class WarrantyClaimForm
 
     private bool ShowsSavedClaim => Mode == FormModes.View && !string.IsNullOrWhiteSpace(TheItem.ID);
 
-    private bool CanAddNote =>
-        WarrantyClaimAccess.CanAddNote(TheItem.ClaimStatus, isDistributor)
-        && (WCOptions.Value.WarrantyClaimAction is not { } action || TypeAuthService.CanWrite(action));
+    private bool CanWrite => WCOptions.Value.WarrantyClaimAction is not { } action || TypeAuthService.CanWrite(action);
+
+    private bool CanAddNote => WarrantyClaimAccess.CanAddNote(TheItem.ClaimStatus, isDistributor) && CanWrite;
 
     private void PreDeliveryChanged(bool v)
     {

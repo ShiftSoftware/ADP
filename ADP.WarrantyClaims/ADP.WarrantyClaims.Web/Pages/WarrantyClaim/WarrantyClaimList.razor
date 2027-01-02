@@ -139,7 +139,7 @@
                 </ActionButton> *@
             </MudStack>
         }
-        else
+        else if (WCOptions.Value.WarrantyClaimAction is not { } action || TypeAuthService.CanWrite(action))
         {
             <MudStack Row Class="claim-list-actions">
                 <ActionButton Color="Color.Info"

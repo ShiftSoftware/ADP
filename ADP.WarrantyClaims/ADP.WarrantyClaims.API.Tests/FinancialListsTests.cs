@@ -131,20 +131,19 @@ public class FinancialListsTests(FinancialListsTests.Host host) : IClassFixture<
     }
 
     [Theory]
-    [InlineData(DealerList)]
-    [InlineData(DistributorList)]
-    public async Task Saves_and_deletes_are_refused(string list)
+    [MemberData(nameof(EveryCallerOnBothLists))]
+    public async Task Saves_and_deletes_are_refused(string list, Caller caller)
     {
         var claim = new WarrantyClaimDTO
         {
             WarrantyType = "VE", Franchise = "F", OperationType = OperationTypes.NotSpecified, PreDelivery = true, RepairDate = new DateTime(2026, 5, 10),
             RepairOrderNo = "RO", Condition = "C", Cause = "C", Remedy = "R", VIN_WMI = "AAA", VIN_VDS = "BBBBB", VIN_CD = "0", VIN_VIS = "00000001",
-            PRR1 = 1, LaborExchangeRate = 1, PartExchangeRate = 1, SubletExchangeRate = 1, LastSaveDate = host.LastSaveDate,
+            PRR1 = 1, LaborExchangeRate = 1, PartExchangeRate = 1, SubletExchangeRate = 1, LastSaveDate = host.LastSaveDate.AddDays(-1),
         };
 
         foreach (var (method, path) in new[] { ("POST", $"api/{list}"), ("PUT", $"api/{list}/{Host.OwnClaim}"), ("DELETE", $"api/{list}/{Host.OwnClaim}") })
         {
-            var answer = await host.SendAsync(Caller.Distributor, method, path, claim);
+            var answer = await host.SendAsync(caller, method, path, claim);
             Assert.True(answer.StatusCode == HttpStatusCode.MethodNotAllowed, $"{method}: {(int)answer.StatusCode} {await answer.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)}");
         }
     }

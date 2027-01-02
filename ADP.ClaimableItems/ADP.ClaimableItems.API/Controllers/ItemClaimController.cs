@@ -101,6 +101,11 @@ public class ItemClaimController : ShiftEntitySecureControllerAsync<ItemClaimRep
         return sb.ToString();
     }
 
+    // A claim is made by the endpoint below, from an item that the lookup signed together with its cost. A plain create
+    // would take the status and the cost from the caller.
+    public override Task<ActionResult<ShiftEntityResponse<ItemClaimDTO>>> Post([FromBody] ItemClaimDTO dto)
+        => Task.FromResult<ActionResult<ShiftEntityResponse<ItemClaimDTO>>>(StatusCode(StatusCodes.Status405MethodNotAllowed));
+
     [HttpPost("claim")]
     public async Task<ActionResult<ShiftEntityResponse<ItemClaimDTO>>> Claim([FromForm] string payload, [FromForm] IFormFile[] document)
     {
@@ -273,11 +278,15 @@ public class ItemClaimController : ShiftEntitySecureControllerAsync<ItemClaimRep
     }
 
     [HttpPost("UpdateStatus/{actionType}/{inputText?}")]
+    [Authorize]
     public async Task<IActionResult> ProcessBatchAction([FromBody] ShiftSoftware.ShiftEntity.Model.Dtos.SelectStateDTO<ItemClaimListDTO> selectedItems, [FromRoute] ShiftSoftware.ADP.Cases.Shared.Enums.UpdateStatusActionTypes actionType, [FromRoute] string? inputText)
     {
         // An unknown action in the route binds as the enum's zero, SubmitToDistributor.
         if (ModelState.GetFieldValidationState(nameof(actionType)) == ModelValidationState.Invalid)
             return BadRequest(new ShiftEntityResponse<ItemClaimListDTO> { Message = new Message("Operation Prevented", "Unknown action.") });
+
+        if (!Can(AccessFor(actionType)))
+            return Forbid();
 
         var items = await this.GetSelectedEntitiesAsync(selectedItems);
 
@@ -319,7 +328,7 @@ public class ItemClaimController : ShiftEntitySecureControllerAsync<ItemClaimRep
         if (ModelState.GetFieldValidationState(nameof(actionType)) == ModelValidationState.Invalid || !ClaimActionAccess.IsFormAction(actionType))
             return BadRequest(new ShiftEntityResponse<ItemClaimDTO> { Message = new Message("Operation Prevented", "Unknown action.") });
 
-        if (!Can(Access.Read))
+        if (!Can(AccessFor(actionType)))
             return Forbid();
 
         return await RespondAsync(key, id => this.repository.ApplyActionAsync(id, actionType, action?.Comment));
@@ -335,6 +344,10 @@ public class ItemClaimController : ShiftEntitySecureControllerAsync<ItemClaimRep
 
         return await RespondAsync(key, id => this.repository.AddNoteAsync(id, note?.Comment));
     }
+
+    // The repository gives every other action to the distributor only, who may act on a claim that it only reads.
+    private static Access AccessFor(UpdateStatusActionTypes actionType) =>
+        actionType == UpdateStatusActionTypes.SubmitToDistributor ? Access.Write : Access.Read;
 
     private bool Can(Access access) =>
         !options.Value.EnableClaimableItemsActionTreeAuthorization || options.Value.ClaimingAction is not { } action || typeAuthService.Can(action, access);

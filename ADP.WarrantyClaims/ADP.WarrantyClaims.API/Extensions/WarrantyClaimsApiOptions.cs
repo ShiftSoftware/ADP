@@ -76,16 +76,15 @@ public class WarrantyClaimsApiOptions
     public ReadWriteDeleteAction? DistributorFinancialAction { get; set; }
 
     /// <summary>
-    /// The TypeAuth action node the DealerFinancial controller passes to its secure base. Null →
-    /// authentication-only at the controller level (the Get override still runs the
-    /// <see cref="WarrantyClaimFinancialAction"/> read check); an existing host passes null — a lax-auth
-    /// quirk logged for the standing security pass; do not "fix" it here. Only used when
+    /// The TypeAuth action node the DealerFinancial controller passes to its secure base, on top of the
+    /// <see cref="WarrantyClaimFinancialAction"/> read check of its list. A host may leave it null: the
+    /// controller gives out only that list. Only used when
     /// <see cref="EnableWarrantyClaimsActionTreeAuthorization"/> is true.
     /// </summary>
     public ReadWriteDeleteAction? DealerFinancialAction { get; set; }
 
     /// <summary>
-    /// The TypeAuth read node both Financial list endpoints check imperatively before serving data
+    /// The TypeAuth read node both Financial lists and the distributor's export check before serving data
     /// (consumer-supplied, per D9 — e.g. a host passes
     /// <c>WarrantySystem.WarrantyClaimFinancial</c>). Only used when
     /// <see cref="EnableWarrantyClaimsActionTreeAuthorization"/> is true.

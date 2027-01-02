@@ -13,6 +13,7 @@
 
 @inject MessageService MessageService
 @inject IClaimableItemsCapabilityProvider CapabilityProvider
+@inject ShiftSoftware.TypeAuth.Core.ITypeAuthService TypeAuthService
 @inject IConfiguration Configuration
 
 <ShiftList Title="Item Claiming Certificates"
@@ -30,7 +31,7 @@
            TypeAuthAction="CIOptions.Value.CertifyingAction">
 
     <ToolbarStartTemplate>
-        @if (CapabilityProvider.IsDistributor)
+        @if (CapabilityProvider.IsDistributor && (CIOptions.Value.InvoicingAction is not { } action || TypeAuthService.CanWrite(action)))
         {
             <MudStack Row Class="claim-list-actions">
                 <ActionButton Color="Color.Tertiary"

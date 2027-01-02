@@ -108,6 +108,8 @@ public class WarrantyCertificateRepository : ShiftRepository<ShiftDbContext, Cer
         if (warrantyClaimIds.Count == 0)
             throw new ShiftEntityException(new Message("Error", "At least one claim must be selected."));
 
+        await this.RequireReadableClaimsAsync(warrantyClaimIds, previouslyLinkedClaims.Select(x => x.ID).ToList(), disableDefaultDataLevelAccess, disableGlobalFilters);
+
         var claims = await this.db.Set<WarrantyClaim>()
             .Where(x => warrantyClaimIds.Contains(x.ID))
             .ToListAsync();
@@ -201,6 +203,21 @@ public class WarrantyCertificateRepository : ShiftRepository<ShiftDbContext, Cer
         return upserted;
     }
 
+    /// <summary>
+    /// The requested claims come from the request, and a save or a delete takes the linked claims off the certificate. So
+    /// each of them must be one that the claim repository gives this user. A deleted claim may stay linked, but is not added.
+    /// </summary>
+    private async Task RequireReadableClaimsAsync(List<long> requestedIds, List<long> linkedIds, bool disableDefaultDataLevelAccess, bool disableGlobalFilters)
+    {
+        var readableClaims = await PrintingServices.GetRequiredService<WarrantyClaimRepository>(this.db, "Saving or deleting a warranty certificate requires a WarrantyClaimRepository registration.")
+            .GetIQueryable(asOf: null, includes: null, disableDefaultDataLevelAccess: disableDefaultDataLevelAccess, disableGlobalFilters: disableGlobalFilters);
+
+        var neededIds = requestedIds.Union(linkedIds).ToList();
+
+        if (await readableClaims.CountAsync(x => neededIds.Contains(x.ID) && (!x.IsDeleted || linkedIds.Contains(x.ID))) != neededIds.Count)
+            throw new ShiftEntityException(new Message("Error", "Some of the claims of this certificate do not exist, or you can not open them."));
+    }
+
     public override async ValueTask<Certificate> DeleteAsync(Certificate entity, long? userId, bool disableDefaultDataLevelAccess, bool disableGlobalFilters)
     {
         var linkedClaims = await this.db.Set<WarrantyClaim>()
@@ -222,6 +239,8 @@ public class WarrantyCertificateRepository : ShiftRepository<ShiftDbContext, Cer
         {
             if (entity.InvoiceDate is not null)
                 throw new ShiftEntityException(new Message("Error", "This certificate is already invoiced and can not be deleted. Please delete the invoice to update this certificate."));
+
+            await this.RequireReadableClaimsAsync([], linkedClaims.Select(x => x.ID).ToList(), disableDefaultDataLevelAccess, disableGlobalFilters);
 
             var deleted = await base.DeleteAsync(entity, userId, disableDefaultDataLevelAccess, disableGlobalFilters);
 

@@ -32,9 +32,8 @@ public class ItemClaimCertificateRepository : ShiftRepository<ShiftDbContext, Ce
     private readonly CampaignRepository campaignRepository;
 
     /// <summary>
-    /// Used for ONE thing: projecting the certificate's claim lines through the <c>ItemClaim</c>
-    /// triple's own generated list mapper in <see cref="ViewAsync"/>. Injected the same way
-    /// <see cref="campaignRepository"/> already is.
+    /// Projects the certificate's claim lines through the <c>ItemClaim</c> triple's own list map in
+    /// <see cref="ViewAsync"/>, and says in <see cref="UpsertAsync"/> which claims the user may read.
     /// </summary>
     private readonly ItemClaimRepository itemClaimRepository;
 
@@ -138,6 +137,8 @@ public class ItemClaimCertificateRepository : ShiftRepository<ShiftDbContext, Ce
 
         if (itemClaimIds.Count == 0)
             throw new ShiftEntityException(new Message("Error", "At least one claim must be selected."));
+
+        await this.RequireReadableClaimsAsync(itemClaimIds, previouslyLinkedClaims.Select(x => x.ID).ToList(), disableDefaultDataLevelAccess, disableGlobalFilters);
 
         var claims = await this.db.Set<Entities.ItemClaim>()
             .Include(x => x.ReimbursementCertificate)
@@ -261,6 +262,21 @@ public class ItemClaimCertificateRepository : ShiftRepository<ShiftDbContext, Ce
         return upserted;
     }
 
+    /// <summary>
+    /// The requested claims come from the request, and a save or a delete takes the linked claims off the certificate. So
+    /// each of them must be one that the claim repository gives this user. A deleted claim may stay linked, but is not added.
+    /// </summary>
+    private async Task RequireReadableClaimsAsync(List<long> requestedIds, List<long> linkedIds, bool disableDefaultDataLevelAccess, bool disableGlobalFilters)
+    {
+        var readableClaims = await this.itemClaimRepository
+            .GetIQueryable(asOf: null, includes: null, disableDefaultDataLevelAccess: disableDefaultDataLevelAccess, disableGlobalFilters: disableGlobalFilters);
+
+        var neededIds = requestedIds.Union(linkedIds).ToList();
+
+        if (await readableClaims.CountAsync(x => neededIds.Contains(x.ID) && (!x.IsDeleted || linkedIds.Contains(x.ID))) != neededIds.Count)
+            throw new ShiftEntityException(new Message("Error", "Some of the claims of this certificate do not exist, or you can not open them."));
+    }
+
     public override async ValueTask<Certificate> DeleteAsync(Certificate entity, long? userId, bool disableDefaultDataLevelAccess, bool disableGlobalFilters)
     {
         var linkedClaims = await this.db.Set<Entities.ItemClaim>()
@@ -282,6 +298,8 @@ public class ItemClaimCertificateRepository : ShiftRepository<ShiftDbContext, Ce
         {
             if (entity.InvoiceDate is not null)
                 throw new ShiftEntityException(new Message("Error", "This certificate is already invoiced and can not be deleted. Please delete the invoice to update this certificate."));
+
+            await this.RequireReadableClaimsAsync([], linkedClaims.Select(x => x.ID).ToList(), disableDefaultDataLevelAccess, disableGlobalFilters);
 
             var deleted = await base.DeleteAsync(entity, userId, disableDefaultDataLevelAccess, disableGlobalFilters);
 

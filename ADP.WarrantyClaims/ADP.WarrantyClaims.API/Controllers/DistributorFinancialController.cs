@@ -20,7 +20,7 @@ namespace ShiftSoftware.ADP.WarrantyClaims.API.Controllers;
 /// <summary>
 /// The distributor-side financial analytics list + PDF export. Its route is frozen. Both are for the distributor
 /// with the <see cref="WarrantyClaimsApiOptions.WarrantyClaimFinancialAction"/> read access. Every address that
-/// reads one claim answers 404, and the repository refuses saves and deletes.
+/// reads one claim answers 404, and a save or a delete answers 405.
 /// </summary>
 [Route("[controller]")]
 public class DistributorFinancialController : ShiftEntitySecureControllerAsync<DistributorFinancialRepository, Data.Entities.WarrantyClaim, DistributorFinancialListDTO, WarrantyClaimDTO>
@@ -123,8 +123,17 @@ public class DistributorFinancialController : ShiftEntitySecureControllerAsync<D
         return File(export, "application/pdf", "FinancialReport.pdf");
     }
 
-    // What the secure base offers for one claim, except its save and its delete, which the repository refuses.
-    // The view, the print and the revisions would give out the whole claim, past the claim controller's rules.
+    // What the secure base offers for one claim. The view, the print and the revisions would give out the whole claim,
+    // and a save or a delete would change it, past the claim controller's rules.
+
+    public override Task<ActionResult<ShiftEntityResponse<WarrantyClaimDTO>>> Post([FromBody] WarrantyClaimDTO dto)
+        => Task.FromResult<ActionResult<ShiftEntityResponse<WarrantyClaimDTO>>>(StatusCode(StatusCodes.Status405MethodNotAllowed));
+
+    public override Task<ActionResult<ShiftEntityResponse<WarrantyClaimDTO>>> Put(string key, [FromBody] WarrantyClaimDTO dto)
+        => Task.FromResult<ActionResult<ShiftEntityResponse<WarrantyClaimDTO>>>(StatusCode(StatusCodes.Status405MethodNotAllowed));
+
+    public override Task<ActionResult<ShiftEntityResponse<WarrantyClaimDTO>>> Delete(string key)
+        => Task.FromResult<ActionResult<ShiftEntityResponse<WarrantyClaimDTO>>>(StatusCode(StatusCodes.Status405MethodNotAllowed));
 
     public override Task<ActionResult<ShiftEntityResponse<WarrantyClaimDTO>>> GetSingle(string key, [FromQuery] DateTimeOffset? asOf)
         => Task.FromResult<ActionResult<ShiftEntityResponse<WarrantyClaimDTO>>>(NotFound());

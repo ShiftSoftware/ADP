@@ -271,6 +271,13 @@ public class ClaimableItemsMapper : ShiftMapperBase
 
             // Notes: the DTO declares it; the Certificate ENTITY has no Notes column at all. There is nothing to read.
             .ForMember(d => d.Notes, opt => opt.Ignore());
+
+        // A save sets neither the invoice date nor the numbers: the invoice action sets the first, and the repository
+        // gives a new certificate its numbers.
+        CreateMap<ItemClaimCertificateDTO, Certificate>()
+            .ForMember(e => e.InvoiceDate, opt => opt.Ignore())
+            .ForMember(e => e.CertificateNo, opt => opt.Ignore())
+            .ForMember(e => e.DisplayDistributorCertificateNo, opt => opt.Ignore());
     }
 }
 #pragma warning restore SM0030

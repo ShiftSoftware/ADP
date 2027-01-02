@@ -10,6 +10,7 @@
 
 @inject MessageService MessageService
 @inject IWarrantyClaimsCapabilityProvider CapabilityProvider
+@inject ShiftSoftware.TypeAuth.Core.ITypeAuthService TypeAuthService
 @inject IOptions<WarrantyClaimsWebOptions> WCOptions
 @inject IConfiguration Configuration
 @inject IJSRuntime JSRuntime
@@ -31,25 +32,28 @@
         @if (CapabilityProvider.IsDistributor)
         {
             <MudStack Row Class="claim-list-actions">
-                <ActionButton Color="Color.Tertiary"
-                              Variant="Variant.Outlined"
-                              Size="Size.Small"
-                              StartIcon="@Icons.Material.Filled.Check"
-                              DialogIcon="@Icons.Material.Filled.Check"
-                              DisableConfirmByTypingCount
-                              DialogTitle="Invoice"
-                              DialogConfirmText="Save"
-                              DialogColor="Color.Tertiary"
-                              OnResult="StatusUpdateResponse"
-                              Endpoint="@($"WarrantyCertificate/Invoice/{invoiceDate!.Value.ToString("O")}")"
-                              T="CertificateListDTO">
-                    <DialogBodyTemplate>
-                        <MudDatePickerExtended Required Color="Color.Tertiary" @bind-Date="invoiceDate" Label="Invoice Date" />
-                    </DialogBodyTemplate>
-                    <ChildContent>
-                        Invoice
-                    </ChildContent>
-                </ActionButton>
+                @if (WCOptions.Value.InvoicesAction is not { } action || TypeAuthService.CanWrite(action))
+                {
+                    <ActionButton Color="Color.Tertiary"
+                                  Variant="Variant.Outlined"
+                                  Size="Size.Small"
+                                  StartIcon="@Icons.Material.Filled.Check"
+                                  DialogIcon="@Icons.Material.Filled.Check"
+                                  DisableConfirmByTypingCount
+                                  DialogTitle="Invoice"
+                                  DialogConfirmText="Save"
+                                  DialogColor="Color.Tertiary"
+                                  OnResult="StatusUpdateResponse"
+                                  Endpoint="@($"WarrantyCertificate/Invoice/{invoiceDate!.Value.ToString("O")}")"
+                                  T="CertificateListDTO">
+                        <DialogBodyTemplate>
+                            <MudDatePickerExtended Required Color="Color.Tertiary" @bind-Date="invoiceDate" Label="Invoice Date" />
+                        </DialogBodyTemplate>
+                        <ChildContent>
+                            Invoice
+                        </ChildContent>
+                    </ActionButton>
+                }
 
                 <ActionButton Color="Color.Info"
                               Variant="Variant.Outlined"

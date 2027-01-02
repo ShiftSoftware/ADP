@@ -60,11 +60,15 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
     }
 
     [HttpPost("UpdateStatus/{actionType}/{inputText?}")]
+    [Authorize]
     public async Task<IActionResult> ProcessBatchAction([FromBody] ShiftSoftware.ShiftEntity.Model.Dtos.SelectStateDTO<WarrantyClaimListDTO> selectedItems, [FromRoute] UpdateStatusActionTypes actionType, [FromRoute] string? inputText)
     {
         // An unknown action in the route binds as the enum's zero, SubmitToDistributor.
         if (ModelState.GetFieldValidationState(nameof(actionType)) == ModelValidationState.Invalid)
             return BadRequest(new ShiftEntityResponse<WarrantyClaimListDTO> { Message = new Message("Operation Prevented", "Unknown action.") });
+
+        if (!Can(AccessFor(actionType)))
+            return Forbid();
 
         var items = await this.GetSelectedEntitiesAsync(selectedItems);
 
@@ -105,7 +109,7 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
         if (ModelState.GetFieldValidationState(nameof(actionType)) == ModelValidationState.Invalid || !ClaimActionAccess.IsFormAction(actionType))
             return BadRequest(new ShiftEntityResponse<WarrantyClaimDTO> { Message = new Message("Operation Prevented", "Unknown action.") });
 
-        if (!Can(Access.Read))
+        if (!Can(AccessFor(actionType)))
             return Forbid();
 
         return await RespondAsync(key, id => this.repository.ApplyActionAsync(id, actionType, action?.Comment));
@@ -121,6 +125,10 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
 
         return await RespondAsync(key, id => this.repository.AddNoteAsync(id, note?.Comment));
     }
+
+    // The repository gives every other action to the distributor only, who may act on a claim that it only reads.
+    private static Access AccessFor(UpdateStatusActionTypes actionType) =>
+        actionType == UpdateStatusActionTypes.SubmitToDistributor ? Access.Write : Access.Read;
 
     private bool Can(Access access) =>
         !options.Value.EnableWarrantyClaimsActionTreeAuthorization || options.Value.WarrantyClaimAction is not { } action || typeAuthService.Can(action, access);
@@ -191,7 +199,9 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
         }
     }
 
+    // The invoice shows the distributor's amounts for the claims of every dealer.
     [HttpGet("print-invoice-token/{key}")]
+    [Authorize]
     public ActionResult PrintInvoiceToken(string key)
     {
         ITypeAuthService requiredService = base.HttpContext.RequestServices.GetRequiredService<ITypeAuthService>();
@@ -203,6 +213,9 @@ public class WarrantyClaimController : ShiftEntitySecureControllerAsync<Warranty
         {
             return Forbid();
         }
+
+        if (!base.HttpContext.RequestServices.GetRequiredService<IWarrantyClaimsCapabilityProvider>().IsDistributor)
+            return Forbid();
 
         var (text, text2) = TokenService.GenerateSASToken(base.Url.Action(nameof(PrintInvoice), new { key })!, key, DateTime.UtcNow.AddSeconds(requiredService2.TokenExpirationInSeconds), requiredService2.SASTokenKey);
         return Ok("expires=" + text2 + "&token=" + text);

@@ -8,6 +8,7 @@
 @inherits ShiftForm<WarrantyInvoiceForm, CertificateDTO>
 
 @inject IOptions<WarrantyClaimsWebOptions> WCOptions
+@inject IWarrantyClaimsCapabilityProvider CapabilityProvider
 
 <ShiftEntityForm @bind-Mode="Mode"
                  @bind-Value="TheItem"
@@ -17,6 +18,7 @@
                  TypeAuthAction="WCOptions.Value.InvoicesAction"
                  ShowPrint
                  HideEdit
+                 DisableDelete="!CapabilityProvider.IsDistributor"
                  HideRevisions
                  @bind-Key="@Key">
     <MudGrid Spacing="4">

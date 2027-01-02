@@ -33,6 +33,7 @@
                             Id="@TheItem.ID"
                             Status="TheItem.ClaimStatus"
                             IsDistributor="isDistributor"
+                            CanAct="isDistributor || CanWrite"
                             CanAddNote="CanAddNote"
                             ClaimName="@($"Claim {TheItem.ClaimNumber}")"
                             Visible="ShowsSavedClaim && !TheItem.IsDeleted"

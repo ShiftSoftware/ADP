@@ -196,6 +196,19 @@ steps:
  - script: dotnet test ADP.Cases/ADP.Cases.Shared.Tests --configuration Release --no-build
    displayName: 'ADP.Cases engine tests'
 
+ # The filters leave out the tests of the printouts: FastReport needs libgdiplus on Linux, and nobody has run them on this agent.
+ - script: dotnet test ADP.WarrantyClaims/ADP.WarrantyClaims.Data.Tests --configuration Release --no-build --filter "FullyQualifiedName!~print"
+   displayName: 'ADP.WarrantyClaims claim rules tests'
+
+ - script: dotnet test ADP.WarrantyClaims/ADP.WarrantyClaims.API.Tests --configuration Release --no-build --filter "FullyQualifiedName!~The_distributor_gets_the_export"
+   displayName: 'ADP.WarrantyClaims permission tests'
+
+ - script: dotnet test ADP.ClaimableItems/ADP.ClaimableItems.Data.Tests --configuration Release --no-build --filter "FullyQualifiedName!~print"
+   displayName: 'ADP.ClaimableItems claim rules tests'
+
+ - script: dotnet test ADP.ClaimableItems/ADP.ClaimableItems.API.Tests --configuration Release --no-build
+   displayName: 'ADP.ClaimableItems permission tests'
+
  - script: dotnet test ADP.Surveys/ADP.Surveys.Shared.Tests --configuration Release
    displayName: 'ADP.Surveys schema tests'
 
